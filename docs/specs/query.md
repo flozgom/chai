@@ -1,7 +1,7 @@
 # Spec: query
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R6, N5). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`004-logging`](../plans/004-logging.md) (logging, `stats.query_id`; proposed). Before that, [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R6, N5). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: `Client.query`, the output contract.
 
 `client.query(sql, params=None, *, max_rows=500, max_tokens=None, token_counter=..., readonly=True, vector_mode="elide", max_cell_chars=2000) -> QueryResult`
@@ -29,4 +29,6 @@
 - **Renderers.** `.to_records()`, `.to_json()`, `.to_markdown()`, `.to_llm_context()`.
 - **Errors.** `QueryError` carries the code, the SQL, and a message reduced to `Code: N. DB::Exception: ... (NAME)`. We strip the HTTP wrapper, version, URL, stack trace, the 2 kB "Expected one of" grammar dump, and the driver's `FORMAT Native`. When the exception has no integer `code`, it's parsed from `Code: N` in the text.
 - **Reuse.** `coerce_result(...)` is the pure core; search reuses it.
+- **`stats`** holds `read_rows`, `read_bytes`, `elapsed_ms` and `query_id`, the id of the statement in `system.query_log`. A result rebuilt from `DESCRIBE` keeps the original statement's id.
+- **Logging** (architecture spec, "Logging"): `chai.transport` DEBUG lines for each statement (SQL text, parameter names, settings, `query_id`, elapsed, rows); `chai.query` DEBUG for rows returned and `truncated` with its reason. Never parameter values or cell data.
 - **Deliberately omitted:** streaming or pagination, SQL rewriting, and a real tokenizer dependency.

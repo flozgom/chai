@@ -1,7 +1,7 @@
 # Spec: search
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R3, N2, N3). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`004-logging`](../plans/004-logging.md) (logging; proposed). Before that, [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R3, N2, N3). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: `Client.search`.
 
 `client.search(table, vector, *, k=10, embedding_column="embedding", columns=None, filters=None, vector_mode="elide") -> SearchResult`
@@ -27,4 +27,5 @@
 - **Unknown names:** unknown `columns` are listed together in one `SearchError`. Unknown `filters` names are reported one at a time (the first one found).
 - **`filters`:** equality, bound as parameters. `None` -> `isNull`; a list -> `has(...)`. An empty list, or a `None` inside a list, is a `SearchError`. Filtering on the embedding column is rejected. There's no raw `where=` string. A richer filter DSL is a next step.
 - **Hits** reuse `coerce_result`, so they're JSON-safe and vectors are elided. `SearchResult.notes` carries coercion notes.
+- **Logging** (architecture spec, "Logging"): `chai.search` DEBUG for the probed dimension, the hit count and rows dropped for a non-finite distance; the two statements are logged by `chai.transport`. The query vector and filter values are never logged; filter column names are.
 - **Limitation:** a brute-force scan. It's exact and fine to ~millions of rows. Next step: ClickHouse's vector similarity (HNSW) index, which is approximate.

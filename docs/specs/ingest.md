@@ -1,7 +1,7 @@
 # Spec: ingest
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R1–R5, N4). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`004-logging`](../plans/004-logging.md) (logging; proposed). Before that, [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R1–R5, N4). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: `Client.ingest`, schema inference, validation, `drop_table`.
 
 ## Type lattice (per column, merged across rows)
@@ -72,6 +72,7 @@ If the table already exists, we **don't infer**. We read its schema with `descri
   - `decisions: tuple[InferenceDecision]` (column, chosen type, observed python types, reason, severity)
   - `rejected: tuple[RowError]`
 - **Helpers:** `.warnings` and `.summary()`. WARNING decisions are also logged through the `chai.ingest` logger, which has no handlers attached.
+- **Logging** (architecture spec, "Logging"): INFO for `CREATE TABLE` / `DROP TABLE` issued and for "wrote N of M rows (K rejected)"; WARNING per lossy decision; DEBUG per insert chunk, with the table, column names, row count and `query_id`, never the rows.
 
 ## DDL
 

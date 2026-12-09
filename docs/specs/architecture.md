@@ -1,8 +1,8 @@
 # Spec: architecture
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`002-workflow-controls`](../plans/002-workflow-controls.md) (Enforcement). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
-> Covers: ground rules, architecture, cross-cutting flagged concerns.
+> Last changed by: [`004-logging`](../plans/004-logging.md) (Logging; proposed). Before that, [`002-workflow-controls`](../plans/002-workflow-controls.md) (Enforcement), and before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Covers: ground rules, architecture, logging, cross-cutting flagged concerns.
 
 ## Ground rules
 
@@ -47,6 +47,38 @@ chai.Client                       <- the only class users need
 - Identifiers are validated and backtick-quoted by `_sql.quote_identifier`. Values are **always** bound as server-side parameters, never interpolated into SQL.
 - Table introspection goes through a single helper, `_introspect.describe_table()`, used by both ingest and search.
 
+## Logging
+
+A contract, not a convenience. It's stdlib `logging` only, with no dependency. Intent: [004](../intents/004-logging.md).
+
+- **Library etiquette.**
+  - The `chai` logger has a `NullHandler` and nothing else. The SDK never adds handlers or sets levels or formatters, so an application that doesn't configure logging sees no output.
+  - Loggers per module: `chai.transport`, `chai.query`, `chai.search` and `chai.ingest`.
+  - Messages use lazy `%` arguments. Anything costlier than that is guarded by `isEnabledFor`. The existing performance tests must stay green.
+- **Levels have fixed meanings:**
+
+  | Level | What | Where |
+  |---|---|---|
+  | DEBUG | One line before and one after every statement the SDK sends: kind (`query` / `command` / `insert`), `query_id`, SQL text, **parameter names**, settings, then elapsed ms and rows (read or written). Insert lines carry the table, the column names and the chunk's row count. | `chai.transport` |
+  | DEBUG | Operation outcome: rows returned, `truncated` and its reason (query); probe dimension and hit count (search); rows dropped for a non-finite distance (search); chunk progress (ingest) | `chai.query`, `chai.search`, `chai.ingest` |
+  | INFO | State changes only: `CREATE TABLE` issued (table, column count), `DROP TABLE` issued, and per call "wrote N of M rows (K rejected)" | `chai.ingest` |
+  | WARNING | Lossy or surprising decisions, one per WARNING `InferenceDecision` (unchanged from v1) | `chai.ingest` |
+  | ERROR | **Never** for exceptions the SDK raises. The `ChaiError` is the report, and logging it as well would report every failure twice. A failed statement gets a DEBUG line with its `query_id` and ClickHouse error **code and name** only. | n/a |
+- **Never logged, at any level:**
+  - parameter values;
+  - row or cell data, including inserted rows and query results;
+  - embeddings and query vectors;
+  - credentials (user, password, connection settings);
+  - **the text of ClickHouse error messages.** They can echo values, e.g. `Cannot parse input: '…'`.
+
+  SQL text is logged at DEBUG as sent. The SDK's own SQL never holds a value (values are always bound). Caller SQL is the caller's own text: if they interpolate values into it, against the README's advice, those values show up at DEBUG. That's documented.
+- **Correlation.** Every statement carries a generated `query_id` (a UUID4), sent as the `query_id` setting.
+  - Verified on clickhouse-connect 1.14.0 and server 25.8.33.6: it's honoured by `query`, `command` and `insert` (including under `readonly=2`), recorded in `system.query_log`, and echoed in the result summary.
+  - `QueryResult.stats["query_id"]` returns it, so a caller can find the statement in `system.query_log`.
+  - It's generated in the transport, the single I/O seam.
+- **Structured fields.** Every record carries `extra` fields with a `chai_` prefix, which avoids clashes with `LogRecord` attributes: `chai_op`, `chai_query_id`, `chai_elapsed_ms` and `chai_rows`, whichever apply. Plain handlers ignore them; JSON log pipelines get them for free.
+- **Logging never changes behaviour.** A handler that raises is contained by `logging` itself (`Handler.handleError`), so it can't change a result or raise into the caller. Results are identical with logging off and with `chai` at DEBUG.
+
 ## Flagged concerns (design-stage risks, with owner decisions)
 
 | Concern | Area | Decision |
@@ -58,3 +90,4 @@ chai.Client                       <- the only class users need
 | Unbounded results reaching a token-limited caller | Product | Row, block, token and cell limits, with explicit truncation fields. |
 | Search cost on large tables | Performance | Exact brute force in v1; an ANN index is listed as next. |
 | Token count is a heuristic | Product | Pluggable `token_counter`; documented as a heuristic. |
+| Sensitive data in logs (values, embeddings, credentials, server error text) | Security | Logging contract above: names, counts, codes and `query_id` only; never values. Proven by a negative `caplog` test at DEBUG. Proposed as AGENTS.md invariant 10. |
