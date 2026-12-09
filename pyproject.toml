@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Lightweight ClickHouse SDK for AI data apps: ingest with schema inference, LLM-safe queries, vector search."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "clickhouse-connect>=0.8,<2",
 ]

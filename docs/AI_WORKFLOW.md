@@ -155,3 +155,4 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
   - Everything passed. One side effect: the compose file fixes `container_name`, so two checkouts can't both run ClickHouse at once.
 - **Consistency fixes from the Session 4 evaluation:** the 3.13 classifier, `__future__` in the `__init__.py` files, and the stale PLAN references here.
 - **Left to the human:** a `LICENSE` file (it needs a copyright line).
+- **Follow-up:** at the code owner's request, an MIT `LICENSE` was added ("Copyright (c) 2026 Paco", from the git author name). `pyproject.toml` uses PEP 639 license fields; `uv build` ships the file and writes `License-Expression: MIT`.

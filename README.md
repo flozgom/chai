@@ -7,6 +7,7 @@
 [![mypy: strict](https://img.shields.io/badge/mypy-strict-2A6DB2)](https://mypy-lang.org/)
 [![Typed: PEP 561](https://img.shields.io/badge/typing-PEP%20561-blue)](src/chai/py.typed)
 [![Runtime deps: 1](https://img.shields.io/badge/runtime%20deps-1-brightgreen)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A lightweight Python SDK for using ClickHouse in AI applications. It has three operations:
 
