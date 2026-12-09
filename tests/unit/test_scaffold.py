@@ -1,0 +1,77 @@
+"""Tests for the pieces implemented in the scaffold phase."""
+
+from __future__ import annotations
+
+import pytest
+
+import chai
+from chai import ClientConfig, ConfigurationError, InvalidIdentifierError
+from chai._sql import quote_identifier, quote_table
+from chai.schema.types import ColumnType, Kind
+
+
+def test_public_api_exports() -> None:
+    for name in chai.__all__:
+        assert hasattr(chai, name), name
+
+
+def test_client_closes_transport(fake, client) -> None:  # type: ignore[no-untyped-def]
+    with client:
+        pass
+    assert fake.closed
+
+
+@pytest.mark.parametrize("name", ["docs", "_x", "Table_1"])
+def test_quote_identifier_accepts_safe_names(name: str) -> None:
+    assert quote_identifier(name) == f"`{name}`"
+
+
+@pytest.mark.parametrize(
+    "name", ["", "1abc", "a-b", "a b", "a`b", "x; DROP TABLE y", "naïve", "a.b"]
+)
+def test_quote_identifier_rejects_unsafe_names(name: str) -> None:
+    with pytest.raises(InvalidIdentifierError):
+        quote_identifier(name)
+
+
+def test_quote_table_with_database() -> None:
+    assert quote_table("db.t") == "`db`.`t`"
+    with pytest.raises(InvalidIdentifierError):
+        quote_table("a.b.c")
+
+
+@pytest.mark.parametrize(
+    ("ct", "expected"),
+    [
+        (ColumnType(Kind.INT64), "Int64"),
+        (ColumnType(Kind.STRING, nullable=True), "Nullable(String)"),
+        (ColumnType(Kind.DATETIME), "DateTime64(6, 'UTC')"),
+        (ColumnType(Kind.DECIMAL, scale=4), "Decimal(38, 4)"),
+        (ColumnType(Kind.ARRAY, element=ColumnType(Kind.FLOAT32)), "Array(Float32)"),
+        (
+            ColumnType(Kind.ARRAY, element=ColumnType(Kind.STRING, nullable=True)),
+            "Array(Nullable(String))",
+        ),
+    ],
+)
+def test_column_type_rendering(ct: ColumnType, expected: str) -> None:
+    assert ct.to_clickhouse() == expected
+
+
+def test_array_cannot_be_nullable() -> None:
+    arr = ColumnType(Kind.ARRAY, element=ColumnType(Kind.FLOAT32))
+    with pytest.raises(ValueError):
+        ColumnType(Kind.ARRAY, nullable=True, element=ColumnType(Kind.FLOAT32))
+    assert arr.as_nullable() is arr
+
+
+def test_config_from_env() -> None:
+    cfg = ClientConfig.from_env(
+        {"CLICKHOUSE_HOST": "ch", "CLICKHOUSE_PORT": "9999", "CLICKHOUSE_SECURE": "true"}
+    )
+    assert (cfg.host, cfg.port, cfg.secure, cfg.database) == ("ch", 9999, True, "chai")
+
+
+def test_config_bad_port() -> None:
+    with pytest.raises(ConfigurationError):
+        ClientConfig.from_env({"CLICKHOUSE_PORT": "abc"})
