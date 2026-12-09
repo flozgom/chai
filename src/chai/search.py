@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import math
 import re
+from array import array
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from chai._introspect import ColumnInfo, describe_table, split_table
 from chai._sql import quote_identifier, quote_table, validate_identifier
+from chai._values import to_builtin
 from chai.errors import DimensionMismatchError, SearchError
 from chai.models import SearchHit, SearchResult
 from chai.query import VectorMode, coerce_result
@@ -79,6 +81,7 @@ def search(
     elem = "Float64" if match.group(1) == "Float64" else "Float32"
     if elem == "Float32" and any(abs(x) > _FLOAT32_MAX for x in values):
         raise SearchError(f"vector has values outside the Float32 range (|x| > {_FLOAT32_MAX:g})")
+    _check_norm(values, elem)
 
     selected = _select_columns(table, by_name, embedding_column, wanted)
     filter_sql, filter_params = _build_filters(by_name, embedding_column, filter_items)
@@ -140,6 +143,7 @@ def _validate_vector(vector: Any) -> list[float]:
         raise SearchError("vector is empty; cosine similarity needs at least one dimension")
     out: list[float] = []
     for i, x in enumerate(vector):
+        x = to_builtin(x)  # list(ndarray) holds numpy scalars
         if isinstance(x, bool) or not isinstance(x, (int, float)):
             raise SearchError(f"vector[{i}] is {type(x).__name__} {x!r}, expected a real number")
         try:
@@ -152,6 +156,29 @@ def _validate_vector(vector: Any) -> list[float]:
     if math.hypot(*out) == 0.0:
         raise SearchError("vector has zero norm; cosine similarity is undefined for it")
     return out
+
+
+def _check_norm(values: list[float], elem: str) -> None:
+    """ClickHouse squares and sums the vector in the column's float type. If every square
+    underflows to 0 there, every distance is -inf (all hits dropped); if the sum overflows,
+    every distance is 1.0 (arbitrary ranking). Both measured on 25.8 (docs/specs/search.md)."""
+    if elem == "Float32":
+        narrowed = array("f", values)
+        squares: Sequence[float] = array("f", [x * x for x in narrowed])  # f32-rounded
+        limit = _FLOAT32_MAX
+    else:
+        squares = [x * x for x in values]
+        limit = math.inf
+    if not any(squares):
+        raise SearchError(
+            f"vector's squared values underflow to zero in {elem}, so its norm is 0 for "
+            "ClickHouse and cosine similarity is undefined; scale the vector up (e.g. normalize it)"
+        )
+    if not sum(squares) < limit:  # a plain sum overflows to inf (math.fsum would raise)
+        raise SearchError(
+            f"vector's squared norm overflows {elem}, so ClickHouse would score every row "
+            "the same; scale the vector down (e.g. normalize it)"
+        )
 
 
 def _validate_columns(columns: Sequence[str] | None) -> list[str] | None:

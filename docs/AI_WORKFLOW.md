@@ -82,3 +82,38 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
 - **Verified before writing:**
   - Every ClickHouse or driver feature named in the roadmap was checked: `insert_deduplication_token`, `async_insert`, and the vector similarity index (still behind `allow_experimental_vector_similarity_index`) on server 25.8.33.6; `asyncclient` in clickhouse-connect 1.14.
   - The "no retries, fixed timeouts" claims were checked against `config.py` and `transport.py`.
+
+## Session 4: status review, then change 003 (2026-12-09)
+
+- **Prompt:** "evaluate the status of the project according to the take-home assignment", then "fix the relevant issues".
+- **Evaluation:** ran `make check`, the matrix, both examples, a fresh-clone pass and a wheel build. Mapped the result against intent 001's deliverables.
+  - **Gaps found:** the README "AI workflow" section is still a TODO, and 5 Important review findings were still open.
+  - **Recommendation:** do 003 before 002, because open correctness bugs weigh more than the workflow controls. The code owner agreed by asking for the fixes.
+- **Process followed:** intent 003 → spec diffs (ingest, query, search) → plan 003 → failing tests (53 red, each checked for the expected reason) → fixes → `make check`/matrix/examples → verifier and reviewer subagents.
+  - **Gates collapsed at the human's request:** "fix the relevant issues" was taken as the go-ahead to build. Intent, spec and plan are reviewed *together with* the code at the end.
+  - Nothing is committed until the code owner accepts.
+- **Measured instead of assumed (AGENTS.md):** before writing N3's test, the coordinator probed `cosineDistance` on the running 25.8 server.
+  - The bug was wider than reviewed. Underflow happens on the *squared* norm (`[1e-30, …]` is representable in Float32 but its norm is 0).
+  - **New finding N3b:** squared-norm overflow makes every distance 1.0, an arbitrary ranking with no error.
+  - **New finding S1:** the stored-row twin of N3b. Documented, not fixed.
+- **Design calls the agent made, flagged for the code owner:**
+  - **R1:** non-string values in existing `String` columns are stored as text with a WARNING rather than rejected. This matches the new-table path and keeps the shared validator's contract.
+  - **R4:** WARNING only when Float32 narrowing *actually* changes a value. Checked with `array('f')` at C speed, so float32-native numpy embeddings stay INFO and still pass `on_conflict="error"`.
+  - **R2 widened:** a required pass-through column absent from *every* record now fails too. It's the same silent `0.0.0.0` by a second path.
+- **Tests edited, disclosed in plan 003:**
+  - Two v1 tests asserted the INFO severity that R4 rules out.
+  - One asserted that a `1e300` Float64 query vector is fine; on the server, every row scores 0.
+  - Inputs were changed to keep each test's purpose; the old expectations aren't weakened. The third depends on the owner accepting N3b.
+- **The agent's own mistakes, caught by the gate:**
+  - A test setup bug: FakeTransport answers each `system.columns` query once.
+  - `math.fsum` raises on overflow where `sum` returns inf.
+  - A mypy shadowing error.
+- **What the gates caught:**
+  - **Verifier:** PASS, including an exact reproduction of the red run at HEAD.
+  - **Reviewer:** one Important regression *introduced by this change*. R2's new default ("required") broke `JSON`/`Variant`/`Dynamic`, which accept NULL natively.
+  - Fixed failing-test-first. Probing it on the server found a driver bug: `None` in `Dynamic` is stored as the string `'NULL'`. The reviewer's three nits were fixed or scoped in the docs.
+  - **Lesson:** a new conservative default needs a sweep of the types it newly rejects, not just the ones it was meant to catch.
+- **Second reviewer pass:** the RV1 fix was still incomplete (RV5).
+  - Geo aliases and aggregate-function columns were rejected in the same way.
+  - The coordinator reverted its own departure (pass-through columns absent from every record are left to the server again, as at HEAD) instead of growing a list of type names.
+  - Taking a decision out of a brittle classifier beat extending the classifier. Two fresh-context reviews were needed to get there.

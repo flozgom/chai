@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from typing import Literal
 
 
 class Kind(Enum):
@@ -256,3 +257,48 @@ def parse_clickhouse_type(type_str: str) -> ColumnType | None:
         return _parse(type_str)
     except _Unsupported:
         return None
+
+
+PassThroughShape = Literal["required", "nullable", "array", "map", "omit_only"]
+
+# Geo types are arrays, but system.columns reports the alias name. Measured on 25.8.
+_GEO_ARRAYS = frozenset({"Ring", "LineString", "Polygon", "MultiLineString", "MultiPolygon"})
+
+
+def passthrough_shape(type_str: str) -> PassThroughShape:
+    """What a missing value means for a type chai does not validate (``parse_clickhouse_type``
+    returned ``None``):
+
+    * ``"nullable"`` -> ``None`` (``Nullable(...)``, ``Variant``, which stores NULL);
+    * ``"array"`` -> ``[]`` (``Array(...)`` and the geo aliases ``Ring``, ``Polygon``, ...);
+    * ``"map"`` -> ``{}`` (``Map(...)``, and ``JSON``, whose driver stores ``None`` as ``{}``);
+    * ``"omit_only"`` (``Dynamic``) -> a ``RowError``, but the column may be left out of every
+      record: clickhouse-connect stores a ``None`` in ``Dynamic`` as the *string* ``'NULL'``,
+      while an omitted column gets a real NULL from the server;
+    * ``"required"`` -> a ``RowError`` (the driver would fail the chunk or store a zero value
+      such as ``0.0.0.0``).
+
+    Only the outermost type is read; ``LowCardinality`` is unwrapped and
+    ``SimpleAggregateFunction(f, T)`` follows ``T``. Only consulted for a value missing from
+    *some* records: a pass-through column absent from every record is left to its table
+    default (``ingest._fills_itself``).
+    """
+    t = type_str.strip()
+    if t.startswith("LowCardinality(") and t.endswith(")"):
+        t = t[len("LowCardinality(") : -1].strip()
+    name = t.split("(", 1)[0].strip()
+    if name == "SimpleAggregateFunction" and t.endswith(")"):
+        try:
+            args = _split_args(t[len(name) + 1 : -1])
+        except _Unsupported:
+            return "required"
+        return passthrough_shape(args[1]) if len(args) == 2 else "required"
+    if name in ("Nullable", "Variant"):
+        return "nullable"
+    if name == "Array" or name in _GEO_ARRAYS:
+        return "array"
+    if name in ("Map", "JSON"):
+        return "map"
+    if name == "Dynamic":
+        return "omit_only"
+    return "required"

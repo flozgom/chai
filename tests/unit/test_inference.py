@@ -286,7 +286,8 @@ def test_column_order_is_first_seen() -> None:
 
 
 def test_embedding_detected() -> None:
-    inferred = infer_one([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+    # Float32-exact values: detection is lossless, so INFO (003 R4: rounded values warn, below).
+    inferred = infer_one([[0.5, 0.25, 0.125], [0.75, 1.0, 2.0]])
     assert inferred.rendered()["c"] == "Array(Float32)"
     (d,) = inferred.decisions
     assert d.severity is Severity.INFO
@@ -462,7 +463,7 @@ def test_error_message_names_column_and_observed_types() -> None:
         [None, 1],  # nullable: INFO
         [date(2024, 1, 1), datetime(2024, 1, 1, tzinfo=UTC)],
         [Decimal("1.5"), 2],
-        [[0.1, 0.2], [0.3, 0.4]],
+        [[0.5, 0.25], [0.75, 1.0]],  # Float32-exact embedding (003 R4: rounded ones warn)
         [b"x"],
         [I64_MAX + 1],
     ],
@@ -568,3 +569,50 @@ def test_inferred_types_render_valid_ddl_names() -> None:
         "tags": "Array(String)",
         "n": "Nullable(String)",
     }
+
+
+# ---------------------------------------------------------------- 003: Float32 embeddings (R4)
+
+
+def test_embedding_rounded_by_float32_warns() -> None:
+    inferred = infer_one([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]])
+    assert inferred.rendered()["c"] == "Array(Float32)"
+    (d,) = inferred.decisions
+    assert d.severity is Severity.WARNING
+    assert d.reason.startswith("embedding detected, dim=3, stored as Float32")
+    assert "rounded" in d.reason and "Array(Float64)" in d.reason
+
+
+def test_embedding_with_ints_beyond_float32_precision_warns() -> None:
+    (d,) = infer_one([[2**24 + 1, 0.5], [1, 0.5]]).decisions
+    assert d.severity is Severity.WARNING and "rounded" in d.reason
+
+
+def test_embedding_nan_is_not_reported_as_rounding() -> None:
+    (d,) = infer_one([[float("nan"), 0.5], [0.25, 0.5]]).decisions
+    assert d.severity is Severity.INFO
+
+
+def test_embedding_beyond_float32_range_is_float64() -> None:
+    inferred = infer_one([[1e300, 0.5], [0.1, 0.2]])
+    assert inferred.rendered()["c"] == "Array(Float64)"
+    (d,) = inferred.decisions
+    assert d.severity is Severity.INFO and "Float32 range" in d.reason
+
+
+def test_numpy_like_float32_elements_are_exact() -> None:
+    class F32:
+        def __init__(self, v: float) -> None:
+            self.v = v
+
+        def tolist(self) -> float:
+            return self.v
+
+    (d,) = infer_one([[F32(0.5), F32(0.25)], [F32(1.0), F32(2.0)]]).decisions
+    assert d.severity is Severity.INFO
+
+
+def test_on_conflict_error_rejects_rounded_embedding() -> None:
+    with pytest.raises(SchemaInferenceError, match="rounded"):
+        infer_one([[0.1, 0.2]], on_conflict="error")
+    assert type_of([[0.5, 0.25]], on_conflict="error") == "Array(Float32)"

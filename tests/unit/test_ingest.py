@@ -614,3 +614,129 @@ def test_existing_table_naive_datetime_is_a_warning_decision(
     assert not [d for d in report.decisions if d.column == "aware"]
     (ins,) = fake.of("insert")
     assert ins.rows is not None and ins.rows[0][1].tzinfo is timezone.utc
+
+
+# ---------------------------------------------------------------- 003: v1 review fixes
+
+
+def test_non_text_values_into_existing_string_columns_warn(
+    client: Client, fake: FakeTransport
+) -> None:  # R1
+    existing(
+        fake,
+        ("id", "Int64"),
+        ("title", "String"),
+        ("tags", "Array(String)"),
+        ("note", "Nullable(String)"),
+    )
+    report = client.ingest(
+        "t",
+        [
+            {"id": 1, "title": {"a": 1}, "tags": ["x", 2], "note": "ok"},
+            {"id": 2, "title": True, "tags": [], "note": None},
+        ],
+    )
+    (ins,) = fake.of("insert")
+    assert ins.rows == [(1, '{"a": 1}', ["x", "2"], "ok"), (2, "true", [], None)]
+    (title,) = decisions_for(report, "title")
+    assert title.severity is Severity.WARNING and title.observed == ("bool", "dict")
+    assert title.chosen_type == "String" and "stored as text" in title.reason
+    (tags,) = decisions_for(report, "tags")
+    assert tags.severity is Severity.WARNING and tags.observed == ("int",)
+    assert decisions_for(report, "note") == []
+
+
+def test_text_values_into_existing_string_columns_are_quiet(
+    client: Client, fake: FakeTransport
+) -> None:  # R1: no false positives
+    existing(fake, ("id", "Int64"), ("title", "String"), ("raw", "String"))
+    report = client.ingest("t", [{"id": 1, "title": "a", "raw": b"\x00\x01"}])
+    assert report.warnings == ()
+
+
+def test_missing_value_in_required_passthrough_column_is_row_error(
+    client: Client, fake: FakeTransport
+) -> None:  # R2
+    existing(
+        fake,
+        ("id", "Int64"),
+        ("ip", "IPv4"),
+        ("big", "Nullable(Int128)"),
+        ("ips", "Array(IPv4)"),
+        ("m", "Map(String, Int64)"),
+    )
+    records = [
+        {"id": 1, "ip": "1.2.3.4", "big": None, "ips": None, "m": {"a": 1}},
+        {"id": 2, "big": 5},
+        {"id": 3, "ip": None},
+    ]
+    with pytest.raises(RecordValidationError) as ei:
+        client.ingest("t", records)
+    assert [(e.index, e.column) for e in ei.value.errors] == [(1, "ip"), (2, "ip")]
+    assert fake.of("insert") == []
+    existing(  # the fake answers each system.columns query once
+        fake,
+        ("id", "Int64"),
+        ("ip", "IPv4"),
+        ("big", "Nullable(Int128)"),
+        ("ips", "Array(IPv4)"),
+        ("m", "Map(String, Int64)"),
+    )
+    report = client.ingest("t", records, on_invalid="skip")
+    assert fake.of("insert")[0].rows == [(1, "1.2.3.4", None, [], {"a": 1})]
+    assert report.rows_written == 1
+
+
+def test_passthrough_columns_absent_from_every_record_are_omitted(
+    client: Client, fake: FakeTransport
+) -> None:  # R2 scope (RV5): only *some* records missing a value is an error
+    existing(
+        fake,
+        ("id", "Int64"),
+        ("ip", "IPv4"),
+        ("ring", "Ring"),
+        ("agg", "AggregateFunction(uniq, UInt64)"),
+        ("last", "SimpleAggregateFunction(anyLast, Nullable(String))"),
+    )
+    report = client.ingest("t", [{"id": 1}, {"id": 2}])
+    assert fake.of("insert")[0].column_names == ("id",)
+    (d,) = [d for d in report.decisions if "omitted" in d.reason]
+    assert d.column == "ip, ring, agg, last" and d.severity is Severity.INFO
+
+
+def test_numpy_like_embedding_round_trips_through_inference_and_validation(
+    client: Client, fake: FakeTransport
+) -> None:  # R3
+    class F32:
+        def __init__(self, v: float) -> None:
+            self.v = v
+
+        def tolist(self) -> float:
+            return self.v
+
+    records = [{"id": i, "embedding": [F32(0.5), F32(0.25), F32(1.0)]} for i in range(2)]
+    report = client.ingest("t", records)
+    assert report.schema["embedding"] == "Array(Float32)"
+    (ins,) = fake.of("insert")
+    assert ins.rows == [(0, [0.5, 0.25, 1.0]), (1, [0.5, 0.25, 1.0])]
+
+
+def test_null_capable_passthrough_types(client: Client, fake: FakeTransport) -> None:
+    """003 review: JSON/Variant take None; Dynamic only when omitted from every record."""
+    cols = (
+        ("id", "Int64"),
+        ("j", "JSON"),
+        ("v", "Variant(String, UInt64)"),
+        ("d", "Dynamic"),
+    )
+    existing(fake, *cols)
+    report = client.ingest("t", [{"id": 1}, {"id": 2, "j": None, "v": None}, {"id": 3, "v": 5}])
+    (ins,) = fake.of("insert")
+    assert ins.column_names == ("id", "j", "v")  # d omitted: the server stores NULL
+    # JSON: chai sends {} itself, which is what the server stores for None anyway (RV5)
+    assert ins.rows == [(1, {}, None), (2, {}, None), (3, {}, 5)]
+    assert report.rows_written == 3
+    existing(fake, *cols)
+    with pytest.raises(RecordValidationError) as ei:
+        client.ingest("t", [{"id": 1, "d": "x"}, {"id": 2, "d": None}])
+    assert [(e.index, e.column) for e in ei.value.errors] == [(1, "d")]

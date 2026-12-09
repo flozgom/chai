@@ -75,3 +75,27 @@ def test_config_from_env() -> None:
 def test_config_bad_port() -> None:
     with pytest.raises(ConfigurationError):
         ClientConfig.from_env({"CLICKHOUSE_PORT": "abc"})
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1", True),
+        ("true", True),
+        (" YES ", True),
+        ("on", True),
+        ("0", False),
+        ("false", False),
+        ("No", False),
+        ("off", False),
+        ("", False),
+    ],
+)
+def test_secure_env_values(raw: str, expected: bool) -> None:  # 003 N1
+    assert ClientConfig.from_env({"CLICKHOUSE_SECURE": raw}).secure is expected
+
+
+@pytest.mark.parametrize("raw", ["ture", "2", "enabled", "tls"])
+def test_secure_env_unrecognised_value_is_an_error(raw: str) -> None:  # 003 N1: fail closed
+    with pytest.raises(ConfigurationError, match="CLICKHOUSE_SECURE"):
+        ClientConfig.from_env({"CLICKHOUSE_SECURE": raw})

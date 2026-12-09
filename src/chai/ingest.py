@@ -25,8 +25,8 @@ from chai.errors import (
 )
 from chai.models import InferenceDecision, IngestReport, RowError, Severity
 from chai.schema.inference import OnConflict, infer_schema
-from chai.schema.types import ColumnType, Kind, parse_clickhouse_type
-from chai.schema.validation import validate_records
+from chai.schema.types import ColumnType, Kind, parse_clickhouse_type, passthrough_shape
+from chai.schema.validation import PassThrough, SchemaEntry, non_text_types, validate_records
 from chai.transport import Transport
 
 OnInvalid = Literal["raise", "skip"]
@@ -243,7 +243,7 @@ def _ingest_existing(
         if name in rec
     ]
 
-    schema: dict[str, ColumnType | None] = {}
+    schema: dict[str, SchemaEntry] = {}
     insert_types: list[str] = []
     omitted: list[str] = []
     passthrough: list[str] = []
@@ -251,10 +251,13 @@ def _ingest_existing(
         if not c.insertable:
             continue
         parsed = parse_clickhouse_type(c.type)
-        if c.name not in present and (parsed is None or _fills_itself(c, parsed)):
+        entry: ColumnType | PassThrough = (
+            parsed if parsed is not None else PassThrough(passthrough_shape(c.type))
+        )
+        if c.name not in present and _fills_itself(c, entry):
             omitted.append(c.name)
             continue
-        schema[c.name] = parsed
+        schema[c.name] = entry
         insert_types.append(c.type)
         if parsed is None:
             passthrough.append(c.name)
@@ -278,8 +281,23 @@ def _ingest_existing(
                 Severity.INFO,
             )
         )
-    for name, parsed in schema.items():
-        if parsed is not None and parsed.kind in _DATETIME_KINDS and _has_naive(batch, name):
+    for name, observed in non_text_types(batch, schema).items():
+        decisions.append(
+            InferenceDecision(
+                name,
+                by_name[name].type,
+                observed,
+                "non-string values were stored as text (JSON for bool/dict/list, str() "
+                "otherwise); pass strings to control the format",
+                Severity.WARNING,
+            )
+        )
+    for name, schema_entry in schema.items():
+        if (
+            isinstance(schema_entry, ColumnType)
+            and schema_entry.kind in _DATETIME_KINDS
+            and _has_naive(batch, name)
+        ):
             decisions.append(
                 InferenceDecision(
                     name,
@@ -324,9 +342,15 @@ def _has_naive(batch: Sequence[Mapping[str, Any]], name: str) -> bool:
     return False
 
 
-def _fills_itself(info: ColumnInfo, parsed: ColumnType) -> bool:
-    """True if the server can fill this column when it is omitted (default / NULL / [])."""
-    return info.has_default or parsed.nullable or parsed.kind is Kind.ARRAY
+def _fills_itself(info: ColumnInfo, entry: ColumnType | PassThrough) -> bool:
+    """True if this column is left out of the INSERT when no record has it, so the server
+    fills it (default / NULL / []). A required *validated* column without a default stays in,
+    so each row gets a RowError instead of a silent 0 or ''. Pass-through types are always left
+    to the server: their empty values (geo arrays, aggregate states, ...) are the server's to
+    decide, and the INFO decision lists them."""
+    if info.has_default or isinstance(entry, PassThrough):
+        return True
+    return entry.nullable or entry.kind is Kind.ARRAY
 
 
 # ------------------------------------------------------------------------- shared
@@ -334,7 +358,7 @@ def _fills_itself(info: ColumnInfo, parsed: ColumnType) -> bool:
 
 def _validate(
     batch: Sequence[Mapping[str, Any]],
-    schema: Mapping[str, ColumnType | None],
+    schema: Mapping[str, SchemaEntry],
     pre_errors: Sequence[RowError],
 ) -> tuple[list[tuple[Any, ...]], list[RowError]]:
     """``validate_records`` plus extra per-row errors; returns the valid rows and all errors."""

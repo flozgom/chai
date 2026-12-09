@@ -352,3 +352,125 @@ def test_naive_datetime_into_an_existing_non_utc_column_is_utc_and_warns(
     assert live_client.query(f"SELECT seen FROM {tbl}").rows == [
         {"seen": "2024-01-01T21:00:00+09:00"}
     ]
+
+
+# -- 003: v1 review fixes ------------------------------------------------------------------------
+
+
+def _table_count(client: Client, table: str) -> int:
+    rows = client.query(
+        "SELECT count() AS c FROM system.tables WHERE database = currentDatabase() "
+        "AND name = {t:String}",
+        {"t": table},
+    ).rows
+    return int(rows[0]["c"])
+
+
+def test_non_text_into_existing_string_column_is_stored_and_warned(
+    live_client: Client, tbl: str
+) -> None:  # R1
+    ddl(
+        live_client,
+        f"CREATE TABLE {tbl} (id Int64, payload String, tags Array(String)) "
+        "ENGINE = MergeTree ORDER BY id",
+    )
+    report = live_client.ingest(
+        tbl,
+        [{"id": 1, "payload": {"a": 1}, "tags": [True, "x"]}, {"id": 2, "payload": 1.5}],
+    )
+    assert {w.column for w in report.warnings} == {"payload", "tags"}
+    assert live_client.query(f"SELECT payload, tags FROM {tbl} ORDER BY id").rows == [
+        {"payload": '{"a": 1}', "tags": ["true", "x"]},
+        {"payload": "1.5", "tags": []},
+    ]
+
+
+def test_missing_ipv4_is_a_row_error_not_zero_address(live_client: Client, tbl: str) -> None:  # R2
+    ddl(
+        live_client,
+        f"CREATE TABLE {tbl} (id Int64, ip IPv4, big Int128, m Map(String, Int64)) "
+        "ENGINE = MergeTree ORDER BY id",
+    )
+    records = [
+        {"id": 1, "ip": "10.0.0.1", "big": 1},  # m missing: {} (like [] for arrays)
+        {"id": 2, "big": 2},  # ip missing: the driver used to store 0.0.0.0
+        {"id": 3, "ip": "10.0.0.3", "big": None},  # big None: the driver used to fail the chunk
+    ]
+    with pytest.raises(RecordValidationError) as ei:
+        live_client.ingest(tbl, records)
+    assert [(e.index, e.column) for e in ei.value.errors] == [(1, "ip"), (2, "big")]
+    report = live_client.ingest(tbl, records, on_invalid="skip")
+    assert report.rows_written == 1
+    assert live_client.query(f"SELECT id, toString(ip) AS ip, m FROM {tbl}").rows == [
+        {"id": 1, "ip": "10.0.0.1", "m": {}}
+    ]
+
+
+def test_embedding_beyond_float32_range_round_trips(live_client: Client, tbl: str) -> None:  # R4
+    report = live_client.ingest(
+        tbl, [{"id": 1, "embedding": [1e300, 1.0]}, {"id": 2, "embedding": [0.5, 0.25]}]
+    )
+    assert report.schema["embedding"] == "Array(Float64)"
+    assert _server_types(live_client, tbl)["embedding"] == "Array(Float64)"
+    rows = live_client.query(f"SELECT embedding FROM {tbl} ORDER BY id", vector_mode="full").rows
+    assert rows == [{"embedding": [1e300, 1.0]}, {"embedding": [0.5, 0.25]}]
+
+
+def test_lone_surrogate_is_row_error_and_creates_nothing(
+    live_client: Client, tbl: str
+) -> None:  # R5
+    records = [{"id": 1, "title": "ok"}, {"id": 2, "title": "bad \ud800"}]
+    with pytest.raises(RecordValidationError, match="surrogate"):
+        live_client.ingest(tbl, records)
+    assert _table_count(live_client, tbl) == 0
+    report = live_client.ingest(tbl, records, on_invalid="skip")
+    assert report.rows_written == 1 and [e.index for e in report.rejected] == [1]
+    assert live_client.query(f"SELECT title FROM {tbl}").rows == [{"title": "ok"}]
+
+
+def test_null_capable_passthrough_columns_on_the_server(live_client: Client, tbl: str) -> None:
+    """003 review. JSON stores None as {} and Variant as NULL; the driver would store a None in
+    Dynamic as the string 'NULL', so Dynamic must be omitted from every record to get NULL."""
+    ddl(
+        live_client,
+        f"CREATE TABLE {tbl} (id Int64, j JSON, v Variant(String, UInt64), d Dynamic) "
+        "ENGINE = MergeTree ORDER BY id",
+    )
+    report = live_client.ingest(
+        tbl, [{"id": 1}, {"id": 2, "j": None, "v": None}, {"id": 3, "v": 5}]
+    )
+    assert report.rows_written == 3
+    rows = live_client.query(
+        f"SELECT id, toString(j) AS j, isNull(v) AS v_null, isNull(d) AS d_null "
+        f"FROM {tbl} ORDER BY id"
+    ).rows
+    assert rows == [
+        {"id": 1, "j": "{}", "v_null": 1, "d_null": 1},
+        {"id": 2, "j": "{}", "v_null": 1, "d_null": 1},
+        {"id": 3, "j": "{}", "v_null": 0, "d_null": 1},
+    ]
+    with pytest.raises(RecordValidationError, match="'NULL'"):
+        live_client.ingest(tbl, [{"id": 4, "d": "x"}, {"id": 5, "d": None}])
+
+
+def test_server_filled_passthrough_columns(live_client: Client, tbl: str) -> None:
+    """003 re-review (RV5): geo aliases and SimpleAggregateFunction(f, Nullable(T)) worked at
+    HEAD and must keep working, whether omitted everywhere or None in some records."""
+    ddl(
+        live_client,
+        f"CREATE TABLE {tbl} (id UInt32, ring Ring, "
+        "last SimpleAggregateFunction(anyLast, Nullable(String))) ENGINE = MergeTree ORDER BY id",
+    )
+    assert live_client.ingest(tbl, [{"id": 1}]).rows_written == 1
+    report = live_client.ingest(
+        tbl, [{"id": 2, "ring": [(0.0, 0.0), (1.0, 1.0)], "last": "x"}, {"id": 3, "last": None}]
+    )
+    assert report.rows_written == 2
+    rows = live_client.query(
+        f"SELECT id, length(ring) AS n, isNull(last) AS null_last FROM {tbl} ORDER BY id"
+    ).rows
+    assert rows == [
+        {"id": 1, "n": 0, "null_last": 1},
+        {"id": 2, "n": 2, "null_last": 0},
+        {"id": 3, "n": 0, "null_last": 1},
+    ]

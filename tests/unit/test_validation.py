@@ -536,3 +536,103 @@ def test_performance_100k_rows() -> None:
     elapsed = time.perf_counter() - start
     assert len(rows) == 100_000 and errors == []
     assert elapsed < 3.0, f"validation took {elapsed:.2f}s"
+
+
+# ---------------------------------------------------------------- 003: v1 review fixes
+
+
+class NpScalar:
+    """Duck-typed numpy scalar (``np.float32``, ``np.int64``, ``np.bool_``): only ``.tolist()``."""
+
+    def __init__(self, value: Any) -> None:
+        self._value = value
+
+    def tolist(self) -> Any:
+        return self._value
+
+    def __repr__(self) -> str:
+        return f"NpScalar({self._value!r})"
+
+
+def test_numpy_like_scalars_are_converted() -> None:  # R3
+    assert one("Float32", NpScalar(0.5)) == 0.5
+    assert one("Float64", NpScalar(1.5)) == 1.5
+    assert one("Bool", NpScalar(True)) is True
+    assert one("Int64", NpScalar(7)) == 7
+    assert one("Nullable(Float64)", NpScalar(2.5)) == 2.5
+    # list(ndarray): the elements are numpy scalars, not floats
+    assert one("Array(Float32)", [NpScalar(0.5), NpScalar(0.25)]) == [0.5, 0.25]
+    assert one("Array(Nullable(Int64))", [NpScalar(1), None]) == [1, None]
+    # still strict once converted: strings are never parsed
+    assert one("Int64", NpScalar("1")) is NOT_OK
+
+
+@pytest.mark.parametrize(
+    ("type_str", "value"),
+    [
+        ("String", "a\ud800b"),
+        ("Nullable(String)", "\udfff"),
+        ("Array(String)", ["ok", "a\ud800b"]),
+        ("String", {"k": "\ud800"}),  # JSON text keeps the surrogate (ensure_ascii=False)
+        ("FixedString(8)", "a\ud800"),
+    ],
+)
+def test_lone_surrogate_is_row_error(type_str: str, value: Any) -> None:  # R5
+    msg = err(type_str, value)
+    assert "surrogate" in msg and "UTF-8" in msg
+
+
+def test_valid_non_ascii_strings_still_pass() -> None:  # R5: no false positives
+    assert one("String", "José 😀") == "José 😀"
+    assert one("Array(String)", ["ü", "€"]) == ["ü", "€"]
+
+
+def test_non_text_types_per_column() -> None:  # R1
+    from chai.schema.validation import non_text_types
+
+    schema: dict[str, ColumnType | None] = {
+        "s": t("String"),
+        "ns": t("Nullable(String)"),
+        "a": t("Array(String)"),
+        "aa": t("Array(Array(String))"),
+        "i": t("Int64"),
+        "p": None,
+    }
+    records = [
+        {"s": "x", "ns": None, "a": ["x"], "aa": [["x"]], "i": 1, "p": 1},
+        {"s": 1, "ns": True, "a": ["x", {"k": 1}], "aa": [[1.5]], "i": 2},
+        {"s": b"raw", "ns": "y", "a": [], "aa": [], "extra": 5},
+    ]
+    assert non_text_types(records, schema) == {
+        "s": ("int",),
+        "ns": ("bool",),
+        "a": ("dict",),
+        "aa": ("float",),
+    }
+
+
+def test_passthrough_entry_follows_nullability() -> None:  # R2
+    from chai.schema.validation import PassThrough
+
+    schema = {
+        "ip": PassThrough("required"),
+        "nip": PassThrough("nullable"),
+        "aip": PassThrough("array"),
+        "m": PassThrough("map"),
+    }
+    rows, errors = validate_records(
+        [{"ip": "1.2.3.4", "nip": None, "aip": None}, {"nip": "x"}, {"ip": None}], schema
+    )
+    assert rows == [("1.2.3.4", None, [], {})]
+    assert [(e.index, e.column) for e in errors] == [(1, "ip"), (2, "ip")]
+    assert "missing required value" in errors[0].message
+    assert "not Nullable" in errors[1].message
+
+
+def test_passthrough_omit_only_rejects_explicit_and_partial_none() -> None:  # 003 review
+    from chai.schema.validation import PassThrough
+
+    rows, errors = validate_records([{"d": "x"}, {"d": None}, {}], {"d": PassThrough("omit_only")})
+    assert rows == [("x",)]
+    assert [(e.index, e.column) for e in errors] == [(1, "d"), (2, "d")]
+    assert all("'NULL'" in e.message for e in errors)

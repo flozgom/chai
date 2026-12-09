@@ -36,7 +36,8 @@ uv run python examples/end_to_end.py   # longer tour: warnings, truncation, filt
 To use the SDK from another project: `uv add /path/to/this/repo` (or `pip install /path/to/this/repo`).
 
 Connection settings come from `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`,
-`CLICKHOUSE_PASSWORD`, `CLICKHOUSE_DATABASE`, and `CLICKHOUSE_SECURE` (see `.env.example`).
+`CLICKHOUSE_PASSWORD`, `CLICKHOUSE_DATABASE`, and `CLICKHOUSE_SECURE` (see `.env.example`;
+`CLICKHOUSE_SECURE` accepts `1/true/yes/on` or `0/false/no/off`, and anything else is a `ConfigurationError` rather than a silent fall back to plaintext).
 The defaults match `docker-compose.yml`.
 
 ```python
@@ -57,10 +58,10 @@ with Client.from_env() as ch:
 `client.ingest(table, records, *, on_conflict="widen", on_invalid="raise", extra_columns="error", order_by=(), batch_size=10_000)` returns an `IngestReport`. `records` is any iterable of mappings (materialised once). The aim is "just hand it dicts" without silent corruption.
 
 - **Two paths, picked by whether the table exists.** New table: infer a schema from the whole batch (order-independent), validate every record against it, and only then `CREATE TABLE IF NOT EXISTS ... ENGINE = MergeTree ORDER BY <order_by or tuple()>`, so a rejected batch leaves nothing behind. Existing table: we **never infer and never `ALTER`**; the server's `system.columns` is the contract, and rows are sent with the server's own type strings. Schema evolution is deliberately out of scope.
-- **Inference is conservative.** Strings are never parsed into dates/numbers, `dict` becomes JSON text, naive datetimes are assumed UTC, an all-null column is `Nullable(String)`, mixed types widen to `String`. Each of those is an `InferenceDecision` (lossy ones are `WARNING`, also sent to the `chai.ingest` logger; the library never configures handlers). `on_conflict="error"` turns any warning-level decision into `SchemaInferenceError` instead.
+- **Inference is conservative.** Strings are never parsed into dates/numbers, `dict` becomes JSON text, naive datetimes are assumed UTC, an all-null column is `Nullable(String)`, mixed types widen to `String` (bools, dicts and lists as JSON, other values via `str()`). Embeddings (equal-length float lists) become `Array(Float32)`: INFO when every value is exact in Float32 (e.g. numpy `float32` output), a WARNING when narrowing rounds values (pre-create the table with `Array(Float64)` to keep them), and `Array(Float64)` when a value is beyond the Float32 range. numpy arrays and scalars are converted with `.tolist()` everywhere (numpy is never imported). Each of those is an `InferenceDecision` (lossy ones are `WARNING`, also sent to the `chai.ingest` logger; the library never configures handlers). `on_conflict="error"` turns any warning-level decision into `SchemaInferenceError` instead.
 - **`order_by` is validated before any DDL.** Unknown, duplicate, `Nullable` (ClickHouse rejects them) or array columns raise `SchemaInferenceError`. Without `order_by` we use `ORDER BY tuple()` and say so in an INFO decision: correct but no primary-index pruning. On an existing table `order_by` is ignored (INFO decision).
 - **Bad rows.** `on_invalid="raise"` (default) rejects the whole batch with `RecordValidationError`: the message has the count and the first 3 errors, `.errors` has all of them, and nothing is created or written. `"skip"` writes the valid rows and returns the rest as `report.rejected` (`RowError` with row index, column, message, value repr). With zero valid rows we still create a new table but issue no insert.
-- **Existing-table rules.** Keys that aren't columns raise `SchemaMismatchError` (extras sorted, table columns listed) or, with `extra_columns="ignore"`, are dropped with a WARNING per column. A record that supplies a `MATERIALIZED`/`ALIAS` column is a `RowError`. Naive datetimes sent to a `DateTime`/`DateTime64` column are interpreted as UTC, with a WARNING decision. Columns absent from *every* record are left out of the INSERT so the table `DEFAULT`/`NULL`/`[]` applies (INFO decision); a required column with no default that is absent everywhere is a row error instead of a silent `0`/`''`. One INSERT has one column list, so a `DEFAULT` column supplied by only *some* records is a row error for the others (the message says so); supply it everywhere or nowhere. Types we can't validate (`Map`, `Enum`, `IPv4`, ...) pass through with an INFO decision "validated by server". Validation is strict: `"1"` never goes into an `Int64`; only bool->int, int->float and date->datetime are accepted.
+- **Existing-table rules.** Keys that aren't columns raise `SchemaMismatchError` (extras sorted, table columns listed) or, with `extra_columns="ignore"`, are dropped with a WARNING per column. A record that supplies a `MATERIALIZED`/`ALIAS` column is a `RowError`. Naive datetimes sent to a `DateTime`/`DateTime64` column are interpreted as UTC, with a WARNING decision. Columns absent from *every* record are left out of the INSERT so the table `DEFAULT`/`NULL`/`[]` applies (INFO decision); a required column of a type we validate, with no default, that is absent everywhere is a row error instead of a silent `0`/`''`. One INSERT has one column list, so a `DEFAULT` column supplied by only *some* records is a row error for the others (the message says so); supply it everywhere or nowhere. Types we can't validate (`Map`, `Enum`, `IPv4`, ...) pass through with an INFO decision "validated by server"; but when a value is missing from only *some* records we still decide it: NULL for `Nullable`/`Variant`, `[]` for `Array` and geo types, `{}` for `Map`/`JSON`, otherwise a `RowError` rather than the driver's `0.0.0.0` or a failed chunk. `Dynamic` must be supplied in every record or in none, because the driver stores a `None` there as the string `'NULL'`. A pass-through column absent from *every* record is left to its table default (INFO decision). Validation is strict: `"1"` never goes into an `Int64`; only bool->int, int->float and date->datetime are accepted. `String` columns are the exception by design: a non-string value is stored in the same text form as on a new table, with a WARNING naming the Python types seen. In the types chai validates (`String`, `FixedString`, and arrays of them), a string that can't be encoded as UTF-8 (a lone surrogate) is a `RowError`, not an insert failure; inside pass-through types such as `Map(String, String)` the server still decides.
 - **Chunked, not atomic.** Rows are inserted in `batch_size` chunks (order preserved). If chunk N fails, earlier chunks stay: `IngestError` says how many rows landed (`.rows_written`), that ingest is not atomic across chunks, and keeps the `QueryError` as `__cause__`. There is no rollback or dedup/idempotency key; a retry of a failed batch can duplicate the rows that already landed, so retry only the remainder (or use a `ReplacingMergeTree` yourself).
 - **What the caller learns.** `report.rows_received/rows_written`, `created_table`, `schema` (column -> ClickHouse type), `decisions` (every choice we made, with the Python types seen), `warnings`, `rejected`, and `summary()`: a compact multi-line text (`Wrote 998 of 1000 rows to `docs` (table created).`, schema, warnings, up to 5 rejected rows) for logs or an LLM.
 - **Small extras.** `client.drop_table(table, *, if_exists=True)` (validated and quoted) so examples and tests don't reach into private transport state. `db.table` names work everywhere.
@@ -84,6 +85,7 @@ with Client.from_env() as ch:
 - **No silent decisions.** Every coercion that changes a value (NaN to null, base64 for non-UTF-8 bytes, naive datetimes, elided vectors, cut strings, renamed duplicate column names) appears in `result.notes` (deduplicated, deterministic order) and in the affected `ColumnMeta.note`. Notes caused only by rows that were cut are not reported.
 - **Read-only by default.** `readonly=True` sends `readonly=2`, not `1`: the server rejects writes and DDL but still allows the per-query setting changes we need for the row limits (`readonly=1` would reject those). Pass `readonly=False` to run DDL/inserts through `query()`.
 - **Values go in `params`, never into the SQL string.** Use `{name:Type}` placeholders. We strip trailing whitespace and `;` so a model-written statement ending in `;` doesn't break.
+- **Limitation: SQL can override the limits.** A `SETTINGS max_result_rows=0, max_block_size=…` clause inside the statement wins over the settings we send, so the transfer is no longer bounded. `readonly=2` still blocks writes and the client-side slice still bounds what you get back. We don't reject `SETTINGS`, because that means parsing SQL; the fix belongs on the server ("What I'd build next", item 2).
 - **Renderers.** `.to_records()`, `.to_json()` (deterministic, includes columns/truncation/notes), `.to_markdown()` (GFM, `|` and newlines escaped), and `.to_llm_context()`: one header line (`500 rows (truncated: max_rows — more rows exist) · columns: id Int64, ...`), note bullets, then the table. Truncation is stated in words so a model can't mistake a partial result for a complete one.
 - **Errors.** `QueryError` keeps the ClickHouse `code` and the SQL, and its message is just `Code: 62. DB::Exception: Syntax error ... (SYNTAX_ERROR)`, with the HTTP wrapper, version trailer, URL and stack trace removed, so it can be handed straight back to an agent to fix its SQL. The driver exception is kept as `__cause__`.
 - **Deliberately omitted.** No streaming or pagination (a pipeline that wants 50k rows should use the driver or an `iter_query` next step); no SQL parsing or rewriting (no auto-`LIMIT`, no statement allow-list: the server's `readonly` is the guard); no real tokenizer dependency; `Decimal` is never silently turned into a float; `stats` only exposes `read_rows`, `read_bytes` and `elapsed_ms`.
@@ -93,10 +95,10 @@ with Client.from_env() as ch:
 `client.search(table, vector, *, k=10, embedding_column="embedding", columns=None, filters=None, vector_mode="elide")` returns a `SearchResult`: `hits` (each a `SearchHit` with `score` and a JSON-safe `record`), `dimension`, `metric="cosine"` and `notes`.
 
 - **Exact cosine top-k.** `ORDER BY cosineDistance(...) ASC LIMIT k` over a full scan; `score = 1 - distance` (in [-1, 1], higher is closer, clamped so float noise can't give 1.0000001). Exact results and zero tuning, at the cost of O(rows) per query, which is fine up to roughly millions of rows.
-- **Everything checkable is checked before the first query.** `k` must be an int in 1..10,000 (`ValueError`; `True` is rejected). The vector must be a non-empty list/tuple/numpy-like (`.tolist()`) of finite real numbers (no bools, strings, NaN/inf) with a non-zero norm, otherwise `SearchError` says which element is wrong. Cosine is undefined for a zero vector and ClickHouse would return NaN, so we fail loudly instead.
-- **Introspection gives actionable errors.** Missing table, missing embedding column, or an embedding column that isn't `Array(Float32|Float64|BFloat16)` raise `SearchError` naming the actual type; unknown `columns`/`filters` names are listed together. A one-row probe (`length(emb)`) compares dimensions and raises `DimensionMismatchError(expected, got)` instead of a ClickHouse array-size error. An empty table, or a filter that matches nothing, returns an empty result (with a note), not an error.
+- **Everything checkable is checked before the first query.** `k` must be an int in 1..10,000 (`ValueError`; `True` is rejected). The vector must be a non-empty list/tuple/numpy-like (`.tolist()`) of finite real numbers (no bools, strings, NaN/inf) with a non-zero norm, otherwise `SearchError` says which element is wrong. Cosine is undefined for a zero vector and ClickHouse would return NaN, so we fail loudly instead. The norm is also checked in the column's precision once the column type is known: ClickHouse squares the vector in Float32 for a Float32 column, so `[1e-30, …]` has norm 0 there (every distance `-inf`, no hits) and `[1e20, …]` overflows (every distance `1.0`, an arbitrary ranking). Both raise `SearchError` (measured on 25.8).
+- **Introspection gives actionable errors.** Missing table, missing embedding column, or an embedding column that isn't `Array(Float32|Float64|BFloat16)` raise `SearchError` naming the actual type. Unknown `columns` are listed together; an unknown `filters` name is reported on its own (the first one found). A one-row probe (`length(emb)`) compares dimensions and raises `DimensionMismatchError(expected, got)` instead of a ClickHouse array-size error. An empty table, or a filter that matches nothing, returns an empty result (with a note), not an error.
 - **Values are always bound.** The query vector, `dim`, `k` and every filter value are `{name:Type}` parameters; only validated identifiers reach the SQL string. The vector is bound with the column's own element type (`Float32`/`Float64`; `BFloat16` columns use `Float32`) so the server doesn't cast between widths. Float32 columns reject values outside the Float32 range rather than letting them overflow.
-- **Bad rows are excluded, not fatal.** `WHERE length(emb) = dim AND L2Norm(emb) > 0` skips rows with a wrong-length or zero-norm embedding (e.g. a failed embedding call stored as `[]` or zeros); otherwise one such row would fail the whole query. We don't count or report the excluded rows in v1. Rows whose distance is still non-finite (an embedding containing NaN/inf) are dropped with a note.
+- **Bad rows are excluded, not fatal.** `WHERE length(emb) = dim AND L2Norm(emb) > 0` skips rows with a wrong-length or zero-norm embedding (e.g. a failed embedding call stored as `[]` or zeros); otherwise one such row would fail the whole query. We don't count or report the excluded rows in v1. Rows whose distance is still non-finite (an embedding containing NaN/inf) are dropped with a note. A stored embedding whose own norm overflows its float type is **not** caught: it scores 0 whatever its direction (measured on 25.8).
 - **Filters are equality only.** `{"category": "docs"}` -> `category = {f0:String}`; `None` -> `isNull(category)`; a list/tuple/set -> `has({f1:Array(T)}, category)` ("any of"). `T` is the column's type with `Nullable`/`LowCardinality` stripped. An empty list is a `SearchError` (it would match nothing, almost always a bug) and so is `None` inside a list. There is deliberately no raw `where=` string: it would be an injection footgun in an SDK made to be driven by LLMs.
 - **LLM-safe hits.** Records go through the same `coerce_result` as `query()` (JSON-safe values, cut long strings, notes). By default the embedding column isn't selected at all; if you ask for it explicitly it's elided to `"<vector dim=N>"` unless `vector_mode="full"`.
 - **Read-only.** Both search queries run with `readonly=2`.
@@ -104,26 +106,17 @@ with Client.from_env() as ch:
 
 ## Known limitations and deliberate omissions
 
-Each operation above ends with its own "Deliberately omitted" list. This section covers open
-bugs, what cuts across all three operations, and what hasn't been verified.
+Each operation above ends with its own "Deliberately omitted" list. This section covers review
+findings, what cuts across all three operations, and what hasn't been verified.
 
-### Open issues
+### Review findings
 
-These came from the first fresh-context review of v1 (the reviewer subagent, using
-[`REVIEW.md`](REVIEW.md)). Each one was reproduced against ClickHouse 25.8 and is scheduled for
-change `003-v1-review-fixes`, which starts each fix with a failing test. Details and dispositions
-are in the [review log](docs/plans/001-sdk-v1.md#review-log).
-
-- **Existing `String` columns accept any value.** Dicts, bools and floats are written as text with no `InferenceDecision`. Until this is fixed, the "validation is strict" claim under Ingest doesn't hold for `String`/`Array(String)` columns.
-- **Missing values in pass-through types aren't caught.** In unvalidated column types (`Int128`, `Enum8`, `Tuple`, `IPv4`, …), a missing value is either rejected by the driver as an `IngestError` rather than reported as a `RowError`, or, for `IPv4`, silently stored as `0.0.0.0`.
-- **numpy-style scalars are inferred but then rejected.** Validation and `search` reject values like those from `list(ndarray)`; only `ndarray.tolist()` works today.
-- **The Float32 embedding narrowing is lossy but reported as INFO.** Values beyond the Float32 range are rejected by the SDK's own type choice, and ints above 2**24 lose precision.
-- **A lone surrogate character in a string fails the insert after the table has been created**, instead of becoming a `RowError`.
-- **A `SETTINGS` clause in caller SQL can raise `max_result_rows`/`max_block_size`.** `readonly=2` still blocks writes, and the client-side slice still bounds what you get back, but not what crosses the wire. This will be documented rather than fixed: rejecting it would mean parsing SQL. The real fix is server-side (see "What I'd build next").
-- Smaller items:
-  - `CLICKHOUSE_SECURE` silently treats unrecognised values as plaintext.
-  - Unknown `filters` names are reported one at a time, not listed together as stated under Search.
-  - A query vector that underflows to zero in Float32 returns no hits instead of a `SearchError`.
+The first fresh-context review of v1 (the reviewer subagent, using [`REVIEW.md`](REVIEW.md))
+found five important bugs and six smaller issues, each reproduced against ClickHouse 25.8. All of
+them were fixed in change [`003-v1-review-fixes`](docs/plans/003-v1-review-fixes.md), each fix
+starting from a committed failing test, or documented where a fix would mean parsing SQL (the
+`SETTINGS` limitation under Query). The findings and their dispositions are in the
+[review log](docs/plans/001-sdk-v1.md#review-log).
 
 ### Cross-cutting omissions
 
@@ -161,26 +154,24 @@ UTC). These haven't been exercised:
 
 ## What I'd build next
 
-In priority order. The first item is already scheduled; the rest are the gaps a real
-AI-backend user would hit first.
+In priority order: the gaps a real AI-backend user would hit first.
 
-1. **Close the open issues** (change `003-v1-review-fixes`). Each starts with a committed failing test, and those tests become the first agent evals (`make evals`). Correctness comes before features.
-2. **Approximate vector search.**
+1. **Approximate vector search.**
    - Opt-in support for ClickHouse's vector similarity (HNSW) index: a helper to create it, plus `search(..., approximate=True)`.
    - ClickHouse 25.8 exposes it behind `allow_experimental_vector_similarity_index`, which is why v1 stays exact by default.
    - Exact search would remain the reference for testing recall.
-3. **Server-enforced limits for agent users.** A ClickHouse settings profile with constraints (fixed `readonly`, capped `max_result_rows` and `max_block_size`) for the user an LLM queries as. That closes the `SETTINGS` bypass at the server, where it belongs, without parsing SQL.
-4. **Agent integration.** Expose `query` and `search` as tool definitions (JSON Schema plus `to_llm_context()` output) or as an MCP server. Accept pydantic models as records via `model_dump()`, as described under the pydantic item above.
-5. **A pipeline path next to the LLM path.**
+2. **Server-enforced limits for agent users.** A ClickHouse settings profile with constraints (fixed `readonly`, capped `max_result_rows` and `max_block_size`) for the user an LLM queries as. That closes the `SETTINGS` bypass at the server, where it belongs, without parsing SQL.
+3. **Agent integration.** Expose `query` and `search` as tool definitions (JSON Schema plus `to_llm_context()` output) or as an MCP server. Accept pydantic models as records via `model_dump()`, as described under the pydantic item above.
+4. **A pipeline path next to the LLM path.**
    - `iter_query()` would stream pages or Arrow batches without the LLM limits.
    - A columnar ingest path would take Arrow, pandas or numpy without per-value Python.
    - The bounded `query()` contract stays as it is.
-6. **Idempotent ingest.**
+5. **Idempotent ingest.**
    - Pass a per-chunk `insert_deduplication_token` (available on 25.8) so a retried batch doesn't duplicate rows that already landed.
    - Optional `ReplacingMergeTree` creation for upserts.
-7. **Opt-in schema evolution.** `ingest(..., evolve="add_columns")` would `ALTER TABLE ADD COLUMN` for new keys, with every addition reported as an `InferenceDecision`.
-8. **Evals of the LLM-facing output.** Check whether a model answers correctly from `to_llm_context()`, especially on truncated results, and tune the defaults (`max_rows`, `max_cell_chars`, the vector elision threshold) from measured results rather than judgment.
-9. **Async client and a server-version matrix** (current LTS releases plus ClickHouse Cloud) in CI.
+6. **Opt-in schema evolution.** `ingest(..., evolve="add_columns")` would `ALTER TABLE ADD COLUMN` for new keys, with every addition reported as an `InferenceDecision`.
+7. **Evals of the LLM-facing output.** Check whether a model answers correctly from `to_llm_context()`, especially on truncated results, and tune the defaults (`max_rows`, `max_cell_chars`, the vector elision threshold) from measured results rather than judgment.
+8. **Async client and a server-version matrix** (current LTS releases plus ClickHouse Cloud) in CI.
 
 ## AI workflow
 _TODO: see `docs/AI_WORKFLOW.md`_

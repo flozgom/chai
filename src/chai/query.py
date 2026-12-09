@@ -15,6 +15,7 @@ import functools
 import ipaddress
 import json
 import math
+import operator
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -472,12 +473,9 @@ def run_query(
     """
     if not isinstance(sql, str) or not sql.strip(" \t\r\n;"):
         raise ValueError("sql must be a non-empty string")
-    if max_rows < 1:
-        raise ValueError(f"max_rows must be >= 1, got {max_rows}")
-    if max_tokens is not None and max_tokens < 1:
-        raise ValueError(f"max_tokens must be >= 1 or None, got {max_tokens}")
-    if max_cell_chars is not None and max_cell_chars < 1:
-        raise ValueError(f"max_cell_chars must be >= 1 or None, got {max_cell_chars}")
+    max_rows = _check_limit("max_rows", max_rows, optional=False)
+    max_tokens = _check_limit("max_tokens", max_tokens, optional=True)
+    max_cell_chars = _check_limit("max_cell_chars", max_cell_chars, optional=True)
     if vector_mode not in ("elide", "full"):
         raise ValueError(f"vector_mode must be 'elide' or 'full', got {vector_mode!r}")
 
@@ -507,6 +505,23 @@ def run_query(
         vector_mode=vector_mode,
         max_cell_chars=max_cell_chars,
     )
+
+
+def _check_limit(name: str, value: Any, *, optional: bool) -> Any:
+    """An integer >= 1 as a plain ``int`` (anything with ``__index__``, e.g. ``numpy.int64``;
+    ``bool`` excluded), or ``None`` when optional. ``ValueError`` otherwise."""
+    if value is None and optional:
+        return None
+    expected = "an int >= 1" + (" or None" if optional else "")
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be {expected}, got {value!r}")
+    try:
+        n = operator.index(value)
+    except TypeError:
+        raise ValueError(f"{name} must be {expected}, got {value!r}") from None
+    if n < 1:
+        raise ValueError(f"{name} must be {expected}, got {value!r}")
+    return n
 
 
 def _with_described_columns(

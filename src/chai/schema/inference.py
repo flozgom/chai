@@ -8,6 +8,8 @@ statistics rather than pairwise-merging types keeps the merge rules order indepe
 
 from __future__ import annotations
 
+import math
+from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -16,6 +18,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from chai._sql import validate_identifier
+from chai._values import to_builtin
 from chai.errors import SchemaInferenceError
 from chai.models import InferenceDecision, Severity
 from chai.schema.types import INT_BOUNDS, ColumnType, Kind
@@ -53,6 +56,8 @@ class _Stats:
     __slots__ = (
         "classes",
         "elem",
+        "f32_inexact",
+        "f32_overflow",
         "has_naive",
         "int_max",
         "int_min",
@@ -82,6 +87,9 @@ class _Stats:
         self.lmin = 0
         self.lmax = 0
         self.elem: _Stats | None = None
+        # Lists only: would Array(Float32) change a value (round it / overflow it to inf)?
+        self.f32_inexact = False
+        self.f32_overflow = False
 
     @property
     def max_abs_int(self) -> int:
@@ -98,7 +106,7 @@ class _Stats:
         self.nonnull += 1
         t = type(value)
         if t not in _PLAIN_TYPES:
-            value = _normalize(value)
+            value = to_builtin(value)
             t = type(value)
         if t is int:
             self._add_int(value)
@@ -166,19 +174,37 @@ class _Stats:
         assert self.elem is not None
         for x in v:
             self.elem.add(x)
+        if not self.f32_overflow:
+            self._check_float32(v)
 
-
-def _normalize(value: Any) -> Any:
-    """Duck-typed ``.tolist()`` (numpy arrays / scalars) without importing numpy."""
-    if isinstance(value, (bytearray, Mapping)):
-        return value
-    tolist = getattr(value, "tolist", None)
-    if callable(tolist):
+    def _check_float32(self, v: Sequence[Any]) -> None:
+        """Record whether storing ``v`` as ``Array(Float32)`` would change any value. Decides
+        the embedding's severity and type (docs/specs/ingest.md, type lattice)."""
+        values = list(v)
         try:
-            return tolist()
-        except Exception:
-            return value
-    return value
+            narrowed = array("f", values).tolist()
+        except TypeError:  # numpy-like elements, or not a numeric list at all
+            values = [to_builtin(x) for x in values]
+            try:
+                narrowed = array("f", values).tolist()
+            except (TypeError, OverflowError):
+                return
+        except OverflowError:  # an int too large for any float: never an embedding
+            return
+        if narrowed == values:
+            return
+        may_overflow = math.inf in narrowed or -math.inf in narrowed  # C-level scans
+        if self.f32_inexact and not may_overflow:
+            return  # already known to round; only an overflow could change the outcome
+        for x, y in zip(values, narrowed, strict=True):
+            if x == y or (x != x and y != y):  # equal, or NaN both ways
+                continue
+            if math.isinf(y) and not math.isinf(x):
+                self.f32_overflow = True
+                return
+            self.f32_inexact = True
+            if not may_overflow:
+                return
 
 
 # --------------------------------------------------------------------- resolution
@@ -359,13 +385,31 @@ def _resolve_list(column: str, stats: _Stats, notes: list[_Note], where: str) ->
     numeric = elem.classes <= {"int", "float"} and "float" in elem.classes and elem.nulls == 0
     if numeric and not where:
         if stats.lmin == stats.lmax >= 2 and elem.max_abs_int <= _FLOAT_EXACT_INT:
-            notes.append(
-                (
-                    f"embedding detected, dim={stats.lmin}, stored as Float32",
-                    Severity.INFO,
-                    obs,
+            dim = stats.lmin
+            if stats.f32_overflow:
+                notes.append(
+                    (
+                        f"embedding detected, dim={dim}, but values exceed the Float32 range; "
+                        "stored as Array(Float64)",
+                        Severity.INFO,
+                        obs,
+                    )
                 )
-            )
+                return ColumnType(Kind.ARRAY, element=ColumnType(Kind.FLOAT64))
+            if stats.f32_inexact:
+                notes.append(
+                    (
+                        f"embedding detected, dim={dim}, stored as Float32: values are rounded "
+                        "to ~7 significant digits (create the table with Array(Float64) first "
+                        "to keep them exact)",
+                        Severity.WARNING,
+                        obs,
+                    )
+                )
+            else:
+                notes.append(
+                    (f"embedding detected, dim={dim}, stored as Float32", Severity.INFO, obs)
+                )
             return ColumnType(Kind.ARRAY, element=ColumnType(Kind.FLOAT32))
         notes.append(
             (

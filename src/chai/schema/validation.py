@@ -2,7 +2,9 @@
 
 Coercion is deliberately strict: strings are never parsed into numbers, dates or UUIDs.
 The only accepted conversions are the lossless ones (bool -> int, int -> float,
-date -> datetime, anything -> String via a canonical text form).
+date -> datetime, anything -> String via a canonical text form; ``non_text_types`` reports the
+last one so the caller can turn it into a WARNING). numpy-like values are converted with
+``to_builtin`` first, as inference does.
 """
 
 from __future__ import annotations
@@ -11,18 +13,37 @@ import json
 import math
 import operator
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from chai._values import to_builtin
 from chai.models import RowError
-from chai.schema.types import INT_BOUNDS, ColumnType, Kind
+from chai.schema.types import INT_BOUNDS, ColumnType, Kind, PassThroughShape
 
 _MAX_REPR = 80
 _F32_MAX = 3.4028234663852886e38
 _INF = math.inf
 _UTC = timezone.utc
+# Values that never need a ``to_builtin`` (numpy) conversion; checked by exact type, cheaply.
+_PLAIN = frozenset(
+    {str, int, float, bool, bytes, list, tuple, dict, datetime, date, Decimal, UUID, type(None)}
+)
+_TEXT = (str, bytes, bytearray)
+
+
+@dataclass(frozen=True)
+class PassThrough:
+    """Schema entry for a column type chai does not validate (``parse_clickhouse_type`` returned
+    ``None``). Present values go to the server unchanged; a missing or ``None`` value follows
+    ``shape`` (see ``types.passthrough_shape``)."""
+
+    shape: PassThroughShape
+
+
+SchemaEntry = ColumnType | PassThrough | None
 
 _RANGES: dict[Kind, tuple[datetime, datetime]] = {
     Kind.DATETIME32: (
@@ -169,8 +190,23 @@ def _to_text(v: Any) -> str | bytes:
     return str(v)
 
 
+def _check_utf8(s: str) -> None:
+    """A lone surrogate (``"\\ud800"``) is a valid Python ``str`` but not encodable text; the
+    driver would fail the whole insert on it, after the table was created."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _Reject(
+            f"string is not valid UTF-8: lone surrogate {s[exc.start]!r} at index {exc.start}",
+            s,
+        ) from None
+
+
 def _string_conv(v: Any) -> str | bytes:
-    return _to_text(v)
+    out = _to_text(v)
+    if isinstance(out, str) and not out.isascii():
+        _check_utf8(out)
+    return out
 
 
 def _fixedstring_converter(length: int) -> Converter:
@@ -178,7 +214,11 @@ def _fixedstring_converter(length: int) -> Converter:
 
     def conv(v: Any) -> Any:
         if isinstance(v, str):
-            size = len(v) if v.isascii() else len(v.encode("utf-8"))
+            if v.isascii():
+                size = len(v)
+            else:
+                _check_utf8(v)
+                size = len(v.encode("utf-8"))
         elif isinstance(v, (bytes, bytearray)):
             size = len(v)
             v = bytes(v)
@@ -238,7 +278,11 @@ def _uuid_conv(v: Any) -> UUID:
 
 
 def _element_converter(ct: ColumnType) -> Converter:
-    base = _converter(ct)
+    inner = _converter(ct)
+
+    def base(v: Any) -> Any:
+        return inner(v if type(v) in _PLAIN else to_builtin(v))
+
     if ct.nullable:
 
         def nullable(v: Any) -> Any:
@@ -336,27 +380,37 @@ def _short_repr(value: Any) -> str:
     return r if len(r) <= _MAX_REPR else r[: _MAX_REPR - 3] + "..."
 
 
+def _shape(ct: ColumnType) -> PassThroughShape:
+    if ct.nullable:
+        return "nullable"
+    return "array" if ct.kind is Kind.ARRAY else "required"
+
+
 def validate_records(
     records: Sequence[Mapping[str, Any]],
-    schema: Mapping[str, ColumnType | None],
+    schema: Mapping[str, SchemaEntry],
 ) -> tuple[list[tuple[Any, ...]], list[RowError]]:
     """Return ``(valid_rows_in_schema_column_order, errors)``.
 
     Never raises for bad data; the caller decides (``on_invalid``) whether
     errors abort the batch. Collects *every* error, not just the first, and a
     record with any error is left out of the valid rows. Keys of a record that
-    are not in ``schema`` are ignored. A ``None`` schema entry means "unknown
-    type": the value is passed through unchanged.
+    are not in ``schema`` are ignored. A ``PassThrough`` entry means "type not
+    validated by chai": present values are passed through unchanged. A bare ``None``
+    entry is an unknown, nullable pass-through.
 
-    A missing key or ``None`` becomes ``None`` for Nullable columns and ``[]`` for
-    Array columns; for any other column it is a ``RowError``.
+    A missing key or ``None`` becomes ``None`` for Nullable columns, ``[]`` for
+    Array columns and ``{}`` for pass-through Map columns; for any other column it
+    is a ``RowError``.
     """
-    plan: list[tuple[str, bool, bool, Converter | None]] = []
+    plan: list[tuple[str, PassThroughShape, Converter | None]] = []
     for name, ct in schema.items():
         if ct is None:
-            plan.append((name, True, False, None))
+            plan.append((name, "nullable", None))
+        elif isinstance(ct, PassThrough):
+            plan.append((name, ct.shape, None))
         else:
-            plan.append((name, ct.nullable, ct.kind is Kind.ARRAY, _converter(ct)))
+            plan.append((name, _shape(ct), _converter(ct)))
 
     rows: list[tuple[Any, ...]] = []
     errors: list[RowError] = []
@@ -370,13 +424,27 @@ def validate_records(
             continue
         row: list[Any] = []
         bad = False
-        for name, nullable, is_array, conv in plan:
+        for name, shape, conv in plan:
             v = rec.get(name)
             if v is None:
-                if nullable:
+                if shape == "nullable":
                     row.append(None)
-                elif is_array:
+                elif shape == "array":
                     row.append([])
+                elif shape == "map":
+                    row.append({})
+                elif shape == "omit_only":
+                    errors.append(
+                        RowError(
+                            idx,
+                            name,
+                            "a Dynamic column can't take None or a missing value: the driver "
+                            "would store the string 'NULL'. Supply a value in every record, or "
+                            "leave the column out of every record (the server then stores NULL)",
+                            None,
+                        )
+                    )
+                    bad = True
                 else:
                     msg = (
                         "null value in a column that is not Nullable"
@@ -392,6 +460,8 @@ def validate_records(
             if conv is None:
                 row.append(v)
                 continue
+            if type(v) not in _PLAIN:
+                v = to_builtin(v)
             try:
                 row.append(conv(v))
             except _Reject as exc:
@@ -405,3 +475,43 @@ def validate_records(
         if not bad:
             rows.append(tuple(row))
     return rows, errors
+
+
+def _holds_text(ct: ColumnType) -> bool:
+    if ct.kind is Kind.STRING:
+        return True
+    return ct.kind is Kind.ARRAY and ct.element is not None and _holds_text(ct.element)
+
+
+def _collect_non_text(v: Any, ct: ColumnType, out: set[str]) -> None:
+    if ct.kind is Kind.ARRAY:
+        assert ct.element is not None
+        seq = v if isinstance(v, (list, tuple)) else to_builtin(v)
+        if isinstance(seq, (list, tuple)):  # anything else is rejected by validation
+            for x in seq:
+                if x is not None:
+                    _collect_non_text(x, ct.element, out)
+        return
+    if not isinstance(v, _TEXT):
+        out.add(type(v).__name__)
+
+
+def non_text_types(
+    records: Sequence[Mapping[str, Any]],
+    schema: Mapping[str, SchemaEntry],
+) -> dict[str, tuple[str, ...]]:
+    """Per ``String`` column (also ``Nullable(String)`` and ``Array(...String...)``), the sorted
+    Python type names of the values that are not ``str``/``bytes`` and so will be stored in their
+    canonical text form (JSON for bool/dict/list, ``str()`` otherwise). Columns holding only text
+    (or ``None``) are absent. Lets ingest report that conversion as a WARNING instead of making it
+    silently (docs/specs/ingest.md, "Existing tables")."""
+    targets = {n: ct for n, ct in schema.items() if isinstance(ct, ColumnType) and _holds_text(ct)}
+    found: dict[str, set[str]] = {}
+    for rec in records:
+        if not isinstance(rec, Mapping):
+            continue
+        for name, ct in targets.items():
+            v = rec.get(name)
+            if v is not None:
+                _collect_non_text(v, ct, found.setdefault(name, set()))
+    return {n: tuple(sorted(found[n])) for n in targets if found.get(n)}

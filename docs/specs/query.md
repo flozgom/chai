@@ -1,7 +1,7 @@
 # Spec: query
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`001-sdk-v1`](../plans/001-sdk-v1.md). Its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R6, N5). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: `Client.query`, the output contract.
 
 `client.query(sql, params=None, *, max_rows=500, max_tokens=None, token_counter=..., readonly=True, vector_mode="elide", max_cell_chars=2000) -> QueryResult`
@@ -21,7 +21,8 @@
   - `break` is block-granular, so we also send `max_block_size=max(max_rows+1, 8192)`, capped at 65,409 (measured; see the Proof section of [`001-sdk-v1`](../plans/001-sdk-v1.md)). We always slice client-side.
   - `max_tokens` is an optional second budget. The default estimator is `len(json)/4`, pluggable through `token_counter=`. If even the first row doesn't fit, we return 0 rows, `truncated=True`, and a note.
   - `truncated`, `truncation_reason`, and `row_count` are always populated.
-- **Arguments.** Validated before any I/O: an empty `sql`, `max_rows < 1`, `max_tokens < 1`, `max_cell_chars < 1` or an unknown `vector_mode` raise `ValueError`.
+  - **Limitation: caller SQL can override these limits.** A `SETTINGS max_result_rows=0, max_block_size=…` clause in the statement takes precedence over the settings we send, so the transfer is no longer bounded. `readonly=2` still holds (no writes, no DDL), and the client-side slice still bounds what the caller gets back, but not what crosses the wire. We don't reject `SETTINGS`: that would mean parsing SQL. The real fix is server-side: a settings profile with constraints for the user an LLM queries as (README, "What I'd build next").
+- **Arguments.** Validated before any I/O: an empty `sql`, an unknown `vector_mode`, or a `max_rows` / `max_tokens` / `max_cell_chars` that isn't an integer >= 1 raise `ValueError`. Anything with `__index__` counts as an integer (e.g. `numpy.int64`), `bool` is rejected, and `None` is allowed for the last two.
 - **Safety.** `readonly=True` sends `readonly=2`, not 1, because 1 would forbid the limit settings above; `readonly=False` omits the setting. DDL run with `readonly=False` goes through the driver's `command()` path.
 - **Empty results** carry their columns: the driver returns none, so we run `DESCRIBE TABLE (<sql>)` and ignore any failure.
 - **Notes** are collected per column, tagged with the row that caused them, and dropped if that row was cut. Duplicate column names are renamed (`a`, `a_2`) with a note.

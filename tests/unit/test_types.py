@@ -158,3 +158,43 @@ def test_as_nullable_preserves_parameters() -> None:
 def test_fixedstring_requires_length() -> None:
     with pytest.raises(ValueError):
         ColumnType(Kind.FIXEDSTRING)
+
+
+@pytest.mark.parametrize(
+    ("type_str", "shape"),
+    [
+        ("IPv4", "required"),
+        ("Int128", "required"),
+        ("Enum8('a' = 1, 'b' = 2)", "required"),
+        ("Tuple(a Int64, b String)", "required"),
+        ("Map(String, Int64)", "map"),
+        ("Nullable(IPv4)", "nullable"),
+        (" Nullable(Int128) ", "nullable"),
+        ("LowCardinality(Nullable(FixedString(2)))", "nullable"),
+        ("LowCardinality(IPv4)", "required"),
+        ("Array(IPv4)", "array"),
+        ("Array(Nullable(IPv4))", "array"),
+        # Reviewer findings on 003 (RV1, RV5), all measured on 25.8:
+        ("JSON", "map"),  # the driver stores None as {}
+        ("JSON(a Int64)", "map"),
+        ("Variant(String, UInt64)", "nullable"),
+        ("Ring", "array"),  # geo aliases are arrays, but system.columns reports the alias
+        ("LineString", "array"),
+        ("Polygon", "array"),
+        ("MultiLineString", "array"),
+        ("MultiPolygon", "array"),
+        ("Point", "required"),  # a Tuple(Float64, Float64)
+        ("SimpleAggregateFunction(anyLast, Nullable(String))", "nullable"),
+        ("SimpleAggregateFunction(sum, Int64)", "required"),
+        ("SimpleAggregateFunction(groupArrayArray, Array(String))", "array"),
+        ("AggregateFunction(uniq, UInt64)", "required"),
+        # The driver stores a None in Dynamic as the *string* 'NULL'; omitting the column gives
+        # a real NULL (measured on 25.8 with clickhouse-connect).
+        ("Dynamic", "omit_only"),
+        ("Dynamic(max_types=8)", "omit_only"),
+    ],
+)
+def test_passthrough_shape(type_str: str, shape: str) -> None:  # 003 R2
+    from chai.schema.types import passthrough_shape
+
+    assert passthrough_shape(type_str) == shape

@@ -720,12 +720,36 @@ def test_run_query_vector_mode_full(fake) -> None:  # type: ignore[no-untyped-de
         {"sql": "SELECT 1", "max_tokens": 0},
         {"sql": "SELECT 1", "max_cell_chars": 0},
         {"sql": "SELECT 1", "vector_mode": "nope"},
+        # 003 N5: wrong types are a ValueError too, never a bare TypeError or a silent pass
+        {"sql": "SELECT 1", "max_rows": None},
+        {"sql": "SELECT 1", "max_rows": "5"},
+        {"sql": "SELECT 1", "max_rows": True},
+        {"sql": "SELECT 1", "max_rows": 2.5},
+        {"sql": "SELECT 1", "max_tokens": "5"},
+        {"sql": "SELECT 1", "max_tokens": 1.5},
+        {"sql": "SELECT 1", "max_tokens": True},
+        {"sql": "SELECT 1", "max_cell_chars": "5"},
+        {"sql": "SELECT 1", "max_cell_chars": True},
     ],
 )
 def test_run_query_argument_validation(fake, client, kwargs: dict[str, Any]) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(ValueError):
         client.query(**kwargs)
     assert fake.calls == []  # rejected before any I/O
+
+
+def test_numpy_like_int_limits_are_accepted(fake: Any, client: Client) -> None:  # 003 review
+    class NpInt:  # np.int64: an integer via __index__, but not an int subclass
+        def __init__(self, v: int) -> None:
+            self.v = v
+
+        def __index__(self) -> int:
+            return self.v
+
+    fake.respond("SELECT", raw1("Int8", [1, 2, 3]))
+    res = client.query("SELECT v", max_rows=NpInt(2), max_tokens=NpInt(1000))  # type: ignore[arg-type]
+    assert res.row_count == 2 and res.truncated
+    assert fake.calls[0].settings["max_result_rows"] == 3
 
 
 def test_client_query_is_a_thin_delegate(fake: Any, client: Client) -> None:

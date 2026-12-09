@@ -248,8 +248,10 @@ def test_float32_overflow_rejected_for_float32_column(fake: FakeTransport) -> No
 def test_large_values_fine_for_float64_column(fake: FakeTransport) -> None:
     table_with(fake, "Array(Float64)")
     fake.respond("cosineDistance", hits_response([]))
-    run(fake, [1e300, 1.0, 0.0])
-    assert main_call(fake).params["q"][0] == 1e300
+    # 003 N3: was 1e300, whose square overflows Float64 (every distance 1.0 on 25.8, measured);
+    # 1e150 is still far outside the Float32 range, which is what this test is about.
+    run(fake, [1e150, 1.0, 0.0])
+    assert main_call(fake).params["q"][0] == 1e150
 
 
 # -- k ---------------------------------------------------------------------------------------
@@ -498,3 +500,67 @@ def test_float32_distance_noise_is_removed_from_scores(fake: FakeTransport) -> N
     )
     (hit,) = run(fake).hits
     assert hit.score == 0.9
+
+
+# -- 003: v1 review fixes --------------------------------------------------------------------
+
+
+class _NpScalar:
+    """Duck-typed numpy scalar: what ``list(ndarray)`` yields."""
+
+    def __init__(self, v: Any) -> None:
+        self.v = v
+
+    def tolist(self) -> Any:
+        return self.v
+
+
+def test_numpy_like_scalar_elements_accepted(fake: FakeTransport) -> None:  # R3
+    table_with(fake)
+    fake.respond("cosineDistance", hits_response([]))
+    run(fake, [_NpScalar(1.0), _NpScalar(0.0), _NpScalar(0)])
+    assert main_call(fake).params["q"] == [1.0, 0.0, 0.0]
+
+
+def test_numpy_like_bool_element_still_rejected(fake: FakeTransport) -> None:  # R3
+    with pytest.raises(SearchError, match=r"vector\[1\]"):
+        run(fake, [1.0, _NpScalar(True), 0.0])
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("emb_type", "vector", "match"),
+    [
+        ("Array(Float32)", [1e-30, 1e-30, 0.0], "underflow"),
+        ("Array(Float32)", [1e-23, 0.0, 0.0], "underflow"),
+        ("Array(BFloat16)", [1e-30, 1e-30, 0.0], "underflow"),
+        ("Array(Float64)", [1e-200, 1e-200, 0.0], "underflow"),
+        ("Array(Float32)", [1e20, 1e20, 0.0], "overflow"),
+        ("Array(Float64)", [1e200, 1e200, 0.0], "overflow"),
+    ],
+)
+def test_vector_norm_underflow_or_overflow_in_column_precision(
+    fake: FakeTransport, emb_type: str, vector: list[float], match: str
+) -> None:  # N3 (overflow: found while writing this test)
+    table_with(fake, emb_type)
+    with pytest.raises(SearchError, match=match):
+        run(fake, vector)
+    assert len(fake.of("query")) == 1  # introspection only: no probe, no search
+
+
+@pytest.mark.parametrize(
+    ("emb_type", "vector"),
+    [
+        ("Array(Float32)", [1e-20, 1e-20, 0.0]),  # squares are Float32 subnormals, not 0
+        ("Array(Float32)", [1e19, 1e19, 0.0]),  # sum of squares 2e38 < Float32 max
+        ("Array(Float64)", [1e-160, 1e-160, 0.0]),
+        ("Array(Float64)", [1e30, 1e-30, 0.0]),
+    ],
+)
+def test_vector_norm_within_column_precision_is_accepted(
+    fake: FakeTransport, emb_type: str, vector: list[float]
+) -> None:  # N3: values measured as fine on ClickHouse 25.8
+    table_with(fake, emb_type)
+    fake.respond("cosineDistance", hits_response([]))
+    run(fake, vector)
+    assert main_call(fake).params["q"] == vector

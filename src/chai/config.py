@@ -9,6 +9,9 @@ from dataclasses import dataclass
 
 from chai.errors import ConfigurationError
 
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off", ""})
+
 
 @dataclass(frozen=True)
 class ClientConfig:
@@ -30,11 +33,19 @@ class ClientConfig:
             port = int(env.get("CLICKHOUSE_PORT", default.port))
         except ValueError as exc:
             raise ConfigurationError(f"CLICKHOUSE_PORT must be an integer: {exc}") from exc
+        # Fail closed: a typo such as "ture" must not silently mean plaintext.
+        secure_raw = env.get("CLICKHOUSE_SECURE", "false")
+        secure_key = secure_raw.strip().lower()
+        if secure_key not in _TRUE | _FALSE:
+            raise ConfigurationError(
+                f"CLICKHOUSE_SECURE must be one of {', '.join(sorted(_TRUE))} or "
+                f"{', '.join(sorted(_FALSE - {''}))} (or empty), got {secure_raw!r}"
+            )
         return cls(
             host=env.get("CLICKHOUSE_HOST", default.host),
             port=port,
             username=env.get("CLICKHOUSE_USER", default.username),
             password=env.get("CLICKHOUSE_PASSWORD", default.password),
             database=env.get("CLICKHOUSE_DATABASE", default.database),
-            secure=env.get("CLICKHOUSE_SECURE", "false").strip().lower() in {"1", "true", "yes"},
+            secure=secure_key in _TRUE,
         )

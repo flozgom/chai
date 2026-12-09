@@ -363,3 +363,19 @@ def test_larger_table_ranks_correctly(live_client: Client, tbl: str) -> None:
     assert ids(res)[0] == 1234 and res.hits[0].score == pytest.approx(1.0, abs=TOL)
     scores = [h.score for h in res.hits]
     assert scores == sorted(scores, reverse=True) and len(scores) == 10
+
+
+# -- 003: v1 review fixes --------------------------------------------------------------------
+
+
+def test_tiny_and_huge_vectors_raise_instead_of_wrong_hits(live_client: Client, tbl: str) -> None:
+    """N3. Measured on 25.8: a Float32 query vector whose squares underflow gives distance -inf
+    (every hit dropped); one whose squared norm overflows gives distance 1.0 for every row
+    (arbitrary ranking). Both must be a SearchError, not a quiet wrong answer."""
+    live_client.ingest(tbl, docs())
+    with pytest.raises(SearchError, match="underflow"):
+        live_client.search(tbl, [1e-30] * DIM, k=3)
+    with pytest.raises(SearchError, match="overflow"):
+        live_client.search(tbl, [1e20] * DIM, k=3)
+    # Small but representable norms still rank correctly.
+    assert ids(live_client.search(tbl, [x * 1e-18 for x in unit(0)], k=1)) == [0]

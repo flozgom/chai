@@ -1,7 +1,7 @@
 # Spec: ingest
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`001-sdk-v1`](../plans/001-sdk-v1.md). Its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R1–R5, N4). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: `Client.ingest`, schema inference, validation, `drop_table`.
 
 ## Type lattice (per column, merged across rows)
@@ -16,7 +16,7 @@
 | `datetime` (aware/naive)  | `DateTime64(6, 'UTC')`. Naive values are assumed UTC, with a **warning** |
 | `date`                    | `Date32`                        |
 | `uuid.UUID`               | `UUID`                          |
-| `list[float \| int]`      | `Array(Float32)` if at least one float and every row has the same length >= 2 (embedding); otherwise `Array(Float64)`. Int-only lists -> `Array(Int64)` |
+| `list[float \| int]`      | Embedding (at least one float, every row the same length >= 2): `Array(Float32)`. INFO if every value is exact in Float32; **warning** if narrowing rounds any value (pass Float32-native values, or create the table with `Array(Float64)`, to avoid it); `Array(Float64)` + INFO if any value is outside the Float32 range. Not an embedding: `Array(Float64)`. Int-only lists -> `Array(Int64)` |
 | `list[other]`             | `Array(<inferred elem>)`        |
 | `dict`                    | `String` holding serialized JSON, with a **warning**. The JSON type is a deliberate omission |
 | `None` / missing key      | marks the column `Nullable(...)` |
@@ -26,7 +26,7 @@
 - `Bool + Int` -> `Int64`, **warning** (True/False become 1/0).
 - `Int + Float` -> `Float64`. **Warning** if any int is > 2**53, because precision is lost.
 - `Date + DateTime` -> `DateTime64`, **info**.
-- Anything else, or a mix with `str`, -> `String`, **warning**. The `str()` repr is stored.
+- Anything else, or a mix with `str`, -> `String`, **warning**. Values are stored in a canonical text form: `str` as is; `bool`, `dict`, `list` and `tuple` as JSON (`true`/`false`, `{"a": 1}`); `date`/`datetime` as ISO-8601; other scalars via `str()`.
 - Mixing an `Array` with a scalar raises a **conflict** error. There's no sane widening.
 - All-`None` column -> `Nullable(String)`, **warning**.
 - `Array` columns can't be `Nullable` in ClickHouse. A missing or None value becomes `[]`, with a **warning**.
@@ -42,11 +42,19 @@
 If the table already exists, we **don't infer**. We read its schema with `describe_table()` and validate the records against it.
 
 - A key in a record with no matching column -> `SchemaMismatchError` (default) or dropped with a warning (`extra_columns="ignore"`).
-- Insertable columns that appear in **no** record are left out of the INSERT only if the server can fill them (DEFAULT, Nullable, Array) or their type is unparsed; one INFO decision lists them. A required column with no default stays in the schema, so each row gets a "missing required value" `RowError` (see "As built: orchestration").
+- Insertable columns that appear in **no** record are left out of the INSERT only if the server can fill them (DEFAULT, Nullable, Array) or their type is unparsed (pass-through); one INFO decision lists them. A pass-through column is always left to the server here, because its empty value is the server's to define (geo arrays, aggregate states, `0.0.0.0` for `IPv4`). A required column with no default stays in the schema, so each row gets a "missing required value" `RowError` (see "As built: orchestration").
 - A column present in some records but missing from others -> NULL if Nullable, `[]` for Array, otherwise a `RowError`.
 - MATERIALIZED/ALIAS columns are never inserted. A record that supplies one is a `RowError`.
 - Validation is strict: no string parsing. The safe widenings are accepted: bool->int, int->float, date->datetime.
-- Types outside our parser (e.g. `Map`, `IPv4`, `Enum8`; `parse_clickhouse_type` returns `None`) pass through unvalidated, with an INFO decision saying the server will validate them.
+- `String` columns (including `Nullable(String)` and `Array(String)` elements) accept non-string values in the same canonical text form as above, with one **warning** per column naming the Python types seen. Typed columns never accept text.
+- Strings in validated types (`String`, `FixedString`, arrays of them) must be encodable as UTF-8: a lone surrogate (e.g. `"\ud800"`) is a `RowError`, not an insert failure. Strings inside pass-through types (`Map(String, String)`, `Tuple(String)`) aren't checked.
+- numpy-style scalars (anything with `.tolist()`, e.g. `numpy.float32`) are converted to Python values before validation, as inference already does. numpy is never imported.
+- Types outside our parser (e.g. `Map`, `IPv4`, `Enum8`; `parse_clickhouse_type` returns `None`) pass through unvalidated, with an INFO decision saying the server will validate them. When a value is missing from only *some* records, or is `None`, what it means is read from the outer type string (`types.passthrough_shape`; `LowCardinality` unwrapped, `SimpleAggregateFunction(f, T)` follows `T`). All measured on 25.8:
+  - NULL for `Nullable(...)` and `Variant(...)`;
+  - `[]` for `Array(...)` and the geo aliases (`Ring`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon`; `system.columns` reports the alias, not the array);
+  - `{}` for `Map(...)` and `JSON` (the driver stores a `None` in `JSON` as `{}` anyway);
+  - `Dynamic`: a `RowError` unless the column is absent from **every** record. clickhouse-connect stores a `None` in `Dynamic` as the string `'NULL'` (measured), while an omitted column gets a real NULL;
+  - anything else (`IPv4`, `Int128`, `Enum8`, `Tuple`, `Point`, `AggregateFunction`, …): a `RowError`. The driver would fail the chunk, or store `IPv4` `None` as `0.0.0.0`.
 - No `ALTER TABLE` schema evolution. That's a deliberate omission.
 
 ## Validation and failure handling
