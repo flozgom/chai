@@ -164,3 +164,4 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
 - **Tests first:** 10 red and 2 guards, then green.
 - **The fixture absorbed the wrapper.** When the `query_id` made 7 old tests fail, the fix went into `FakeTransport` (record the id separately), not into any test expectation.
 - **A self-imposed budget was missed and disclosed rather than gamed:** +11% against ≤ +10%. A faster non-UUID id would have met it but risked fork collisions, so the trade-off went to the code owner.
+- **Scope decision:** the code owner kept the remaining findings (L12–L14) out of scope for the take-home, and didn't open an intent 005 for work that wouldn't be built. They're disclosed under README "Open issues" instead, and plan 004's review log says "Deferred" rather than "Scheduled".

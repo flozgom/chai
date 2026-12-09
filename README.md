@@ -133,6 +133,18 @@ change [`003-v1-review-fixes`](docs/plans/003-v1-review-fixes.md):
 - N2 and N4 were documentation corrections. The findings and their dispositions are in the
 [review log](docs/plans/001-sdk-v1.md#review-log).
 
+### Open issues
+
+The last review of change 004 ([review log](docs/plans/004-logging.md#review-log)) found three
+small issues. They're deliberately left open, because they're outside the take-home's scope:
+- **L13: a non-string table name raises a bare `AttributeError`** (`drop_table(5)`) instead of a
+  `ChaiError`. It's a gap in the "only `ChaiError` escapes" rule; string names are validated.
+- **L12: extra record keys are logged unescaped.** With `extra_columns="ignore"`, a dropped key
+  is logged as-is at WARNING, so an odd key (with a newline, say) can split a log line. It's a
+  key, never a value.
+- **L14: non-string parameter keys are `str()`-ed in the DEBUG line.** This is off-contract, and
+  the driver rejects such keys anyway.
+
 ### Cross-cutting omissions
 
 - **Single node only.** DDL creates a plain `MergeTree` table, with no `ON CLUSTER`, `Replicated*` or `Distributed` tables. Fine for one server or ClickHouse Cloud's managed replication; untested on a self-managed cluster.

@@ -176,7 +176,7 @@ own outcome lines (`chai.query`, `chai.search`, `chai.ingest`).
 
 | # | Severity | Finding | Disposition |
 |---|---|---|---|
-| L12 | Pre-existing | With `extra_columns="ignore"`, an extra record key is logged verbatim at WARNING: unvalidated, `str()` of non-str keys, no length cap | **Scheduled** for a follow-up change: escape with `%r` and cap the length |
-| L13 | Pre-existing | A non-str table name raises a bare `AttributeError` from `table.split(".")` (invariant 4) | **Scheduled** for a follow-up bug fix, failing test first |
-| L14 | Nit | `_param_names` calls `str()` on non-str Mapping keys | **Scheduled**: fixed in the same follow-up |
+| L12 | Pre-existing | With `extra_columns="ignore"`, an extra record key is logged verbatim at WARNING: unvalidated, `str()` of non-str keys, no length cap | **Deferred**: outside the take-home scope (code owner, 2026-12-09); disclosed in README "Open issues". The fix would be to escape with `%r` and cap the length |
+| L13 | Pre-existing | A non-str table name raises a bare `AttributeError` from `table.split(".")` (invariant 4) | **Deferred**: outside the take-home scope (code owner, 2026-12-09); disclosed in README "Open issues". The fix would be a type check in `split_table`, failing test first |
+| L14 | Nit | `_param_names` calls `str()` on non-str Mapping keys | **Deferred**: outside the take-home scope (code owner, 2026-12-09); disclosed in README "Open issues" |
 | — | Departure | Performance budget ≤ +10% missed at about +13% (12.6–14.0%), ~3 µs per statement | **Accepted by the code owner** |
