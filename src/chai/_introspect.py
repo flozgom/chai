@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from chai._sql import validate_identifier
+from chai._sql import check_table_name, validate_identifier
 from chai.errors import InvalidIdentifierError
 from chai.transport import Transport
 
@@ -27,7 +27,7 @@ class ColumnInfo:
 
 def split_table(table: str) -> tuple[str | None, str]:
     """``"db.t"`` -> ``("db", "t")``; ``"t"`` -> ``(None, "t")``. Validates both parts."""
-    parts = table.split(".")
+    parts = check_table_name(table).split(".")
     if len(parts) == 1:
         return None, validate_identifier(parts[0])
     if len(parts) == 2:

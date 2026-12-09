@@ -8,6 +8,7 @@ import chai
 from chai import ClientConfig, ConfigurationError, InvalidIdentifierError
 from chai._sql import quote_identifier, quote_table
 from chai.schema.types import ColumnType, Kind
+from conftest import FakeTransport
 
 
 def test_public_api_exports() -> None:
@@ -99,3 +100,33 @@ def test_secure_env_values(raw: str, expected: bool) -> None:  # 003 N1
 def test_secure_env_unrecognised_value_is_an_error(raw: str) -> None:  # 003 N1: fail closed
     with pytest.raises(ConfigurationError, match="CLICKHOUSE_SECURE"):
         ClientConfig.from_env({"CLICKHOUSE_SECURE": raw})
+
+
+# L13 (plan 004, Review log): a non-string table name must raise a ChaiError
+# (InvalidIdentifierError), not a bare AttributeError from ``.split(".")``.
+_NON_STRING_TABLES = [5, None, b"docs", ["docs"], 1.5]
+
+
+@pytest.mark.parametrize("bad", _NON_STRING_TABLES)
+def test_table_helpers_reject_non_string_names(bad: object) -> None:
+    from chai._introspect import split_table
+
+    with pytest.raises(InvalidIdentifierError, match="table name"):
+        quote_table(bad)  # type: ignore[arg-type]
+    with pytest.raises(InvalidIdentifierError, match="table name"):
+        split_table(bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad", _NON_STRING_TABLES)
+def test_public_operations_reject_non_string_table_names(
+    fake: FakeTransport, client: chai.Client, bad: object
+) -> None:
+    calls = [
+        lambda: client.drop_table(bad),
+        lambda: client.ingest(bad, [{"a": 1}]),
+        lambda: client.search(bad, [1.0, 2.0]),
+    ]
+    for call in calls:
+        with pytest.raises(InvalidIdentifierError):
+            call()
+    assert fake.calls == []  # rejected before any I/O

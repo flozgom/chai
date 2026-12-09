@@ -219,9 +219,7 @@ Each operation above lists its own omissions. This section covers what cuts acro
   override) and two documentation corrections. The
   [review log](docs/plans/001-sdk-v1.md#review-log) has every disposition.
 - **Open issues**, left open on purpose because they're outside the take-home's scope
-  ([review log](docs/plans/004-logging.md#review-log)):
-  - **L13:** a non-string table name (`drop_table(5)`) raises a bare `AttributeError` instead of
-    a `ChaiError`.
+  ([review log](docs/plans/004-logging.md#review-log)). Both are about log formatting only:
   - **L12:** with `extra_columns="ignore"`, a dropped record key is logged unescaped at WARNING,
     so a key containing a newline can split a log line. It's a key, never a value.
   - **L14:** non-string parameter keys are `str()`-ed in the DEBUG line. The driver rejects them
@@ -294,7 +292,9 @@ flowchart LR
 - I accepted the agent's pushback against an empty `docs/evals/` folder: the playbook's evals
   test the agent setup, not the SDK.
 - I triaged review findings in writing (fix, document or dismiss, with a reason), and I decided
-  to keep the last three findings out of scope rather than grow the take-home.
+  to keep the last two logging nits out of scope rather than grow the take-home. The third
+  deferred finding (L13, a non-string table name escaping as `AttributeError`) broke the "only
+  `ChaiError` escapes" rule, so I had it fixed after all.
 
 **What the AI got wrong, and what caught it**
 - **The fake transport encoded beliefs, not facts.** 9 bugs passed 650 unit tests and failed

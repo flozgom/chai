@@ -177,6 +177,18 @@ own outcome lines (`chai.query`, `chai.search`, `chai.ingest`).
 | # | Severity | Finding | Disposition |
 |---|---|---|---|
 | L12 | Pre-existing | With `extra_columns="ignore"`, an extra record key is logged verbatim at WARNING: unvalidated, `str()` of non-str keys, no length cap | **Deferred**: outside the take-home scope (code owner, 2026-12-09); disclosed in README "Open issues". The fix would be to escape with `%r` and cap the length |
-| L13 | Pre-existing | A non-str table name raises a bare `AttributeError` from `table.split(".")` (invariant 4) | **Deferred**: outside the take-home scope (code owner, 2026-12-09); disclosed in README "Open issues". The fix would be a type check in `split_table`, failing test first |
+| L13 | Pre-existing | A non-str table name raises a bare `AttributeError` from `table.split(".")` (invariant 4) | **Fixed** after an initial deferral (code owner, 2026-12-09): `_sql.check_table_name` guards `quote_table` and `split_table`, so `InvalidIdentifierError` is raised before any I/O. 10 tests in `tests/unit/test_scaffold.py` were red first (`AttributeError`/`TypeError`), then green |
 | L14 | Nit | `_param_names` calls `str()` on non-str Mapping keys | **Deferred**: outside the take-home scope (code owner, 2026-12-09); disclosed in README "Open issues" |
 | — | Departure | Performance budget ≤ +10% missed at about +13% (12.6–14.0%), ~3 µs per statement | **Accepted by the code owner** |
+
+### 2026-12-09: L13 follow-up `/gate` run, accepted by the code owner
+
+**Verifier: PASS.** `make check` 883 passed; `make test-matrix` 784 passed ×4; red first reproduced at HEAD in a worktree (10 failed: `AttributeError` ×8, `TypeError` ×2). **Reviewer: 0 Important, 0 pre-existing, 5 nits.**
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| L13-R1 | Nit | The message echoes `repr(name)`, so its length is unbounded and a custom `__repr__` runs | **Deferred**: consistent with the other identifier messages |
+| L13-R2 | Nit | One test loops over three operations, so a `drop_table` regression hides the other two | **Deferred** |
+| L13-R3 | Nit | Valid names and `str` subclasses passing the guard aren't pinned by a test | **Deferred**: existing tests cover plain `str` |
+| L13-R4 | Nit | `docs/specs/architecture.md` doesn't mention the type check | **Deferred**: optional, nothing in the spec is false |
+| L13-R5 | Nit | Test and fix are one commit, as in 004 | **Deferred**: the verifier reproduced red first |

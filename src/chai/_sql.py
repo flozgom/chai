@@ -26,9 +26,18 @@ def quote_identifier(name: str) -> str:
     return f"`{validate_identifier(name)}`"
 
 
+def check_table_name(name: str) -> str:
+    """Reject a non-string table name with a ``ChaiError`` before anything calls ``.split``."""
+    if not isinstance(name, str):
+        raise InvalidIdentifierError(
+            f"invalid table name {name!r}: expected a str, got {type(name).__name__}"
+        )
+    return name
+
+
 def quote_table(name: str) -> str:
     """Quote ``table`` or ``database.table``."""
-    parts = name.split(".")
+    parts = check_table_name(name).split(".")
     if len(parts) > 2:
         raise InvalidIdentifierError(f"invalid table name {name!r}")
     return ".".join(quote_identifier(p) for p in parts)
