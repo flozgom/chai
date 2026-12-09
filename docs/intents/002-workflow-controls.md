@@ -1,8 +1,8 @@
 # Intent 002: workflow controls (Stop hook, `/gate`, CI)
 
-> **Status:** proposed, awaiting the code owner's acceptance. Follows the review of v1
-> ([plan 001, Review log](../plans/001-sdk-v1.md)). It comes before the bug fixes
-> (`003-v1-review-fixes`) so these controls already guard that work.
+> **Status:** accepted by the code owner on 2026-12-09. Follows the review of v1
+> ([plan 001, Review log](../plans/001-sdk-v1.md)). It was proposed to come before the bug fixes
+> (`003-v1-review-fixes`); the code owner ran 003 first instead (committed as `13584ee`).
 
 ## Problem
 

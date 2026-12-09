@@ -1,6 +1,6 @@
 # Plan 003: fix the v1 review findings
 
-> **Status:** built and green; awaiting the code owner's review (nothing committed yet). Reads [intent 003](../intents/003-v1-review-fixes.md)
+> **Status:** done. Accepted and committed by the code owner as `13584ee` (one commit rather than the three proposed below), including N3b. Reads [intent 003](../intents/003-v1-review-fixes.md)
 > and the spec diffs in `docs/specs/{ingest,query,search}.md`. Findings and dispositions:
 > [plan 001, Review log](001-sdk-v1.md#review-log).
 
@@ -120,6 +120,6 @@ The re-review also confirmed: the `Dynamic` driver bug (D1), RV2's early exit (0
 
 | # | Severity | Finding | Status |
 |---|---|---|---|
-| N3b | Important | The query vector's squared norm overflowing the column's float type makes every distance 1.0 (arbitrary ranking, no error). Same function and root cause as N3. | **Fixed in this change, pending acceptance**. It needed one v1 test's input changed (see "Tests whose expectations change"). |
+| N3b | Important | The query vector's squared norm overflowing the column's float type makes every distance 1.0 (arbitrary ranking, no error). Same function and root cause as N3. | **Fixed in this change; accepted with 13584ee**. It needed one v1 test's input changed (see "Tests whose expectations change"). |
 | D1 | Pre-existing | clickhouse-connect stores a `None` in a `Dynamic` column as the string `'NULL'` (`isNull` = 0). | **Guarded**: ingest rejects it (RV1) and omitting the column gives a real NULL. Worth reporting upstream. |
 | S1 | Pre-existing | A *stored* embedding whose norm overflows (e.g. `[1e20, 1e20]` in Float32) scores 0 whatever its direction. Likely fix: `AND isFinite(L2Norm(emb))` in the WHERE, plus a note. | **Not fixed**: documented in the README and the search spec. Proposed for a follow-up change. |

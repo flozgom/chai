@@ -1,6 +1,6 @@
 # Plan 002: workflow controls
 
-> **Status:** proposed, awaiting acceptance. Reads [intent 002](../intents/002-workflow-controls.md).
+> **Status:** accepted by the code owner on 2026-12-09; building. Reads [intent 002](../intents/002-workflow-controls.md).
 > **Spec diff:** `docs/specs/architecture.md` gets one "Enforcement" ground rule. No SDK behaviour changes.
 
 ## Files and order
@@ -41,7 +41,7 @@
 
 ## Phases
 
-- [ ] Code owner accepts intent, spec diff and plan
+- [x] Code owner accepts intent, spec diff and plan (2026-12-09)
 - [ ] Build 1–3 (hook, settings, `/gate`); Proof 1–4
 - [ ] Build 4 (CI); Proof 5
 - [ ] Docs 5–8; Proof 7
