@@ -22,6 +22,10 @@
   - `make test-matrix` runs the unit tests on 3.10–3.13.
 - **Tests:** `tests/unit` (FakeTransport, no Docker) and `tests/integration` (marked `integration`) are packages, because both contain `test_ingest.py`, `test_query.py` and `test_search.py`.
 - **Out of scope for v1:** an async client.
+- **Enforcement (since 002):** checks are triggered, not remembered.
+  - A Claude Code **Stop hook** runs `make check` before a code-changing turn can end.
+  - **`/gate`** runs the verifier and reviewer before the code owner's accept.
+  - **CI** runs the same `make` targets, plus integration tests against ClickHouse 25.8, on every push.
 - **Result types are frozen dataclasses, not pydantic.** The rationale is in README, "Known limitations and deliberate omissions".
 
 ## Architecture
