@@ -300,8 +300,8 @@ flowchart LR
 - **The fake transport encoded beliefs, not facts.** 9 bugs passed 650 unit tests and failed
   only against real ClickHouse. Since then, anything that depends on driver behaviour gets an
   integration test.
-- **Fresh-context review found real bugs.** 5 important ones in v1, two of which made README
-  claims false.
+- **Fresh-context review found real bugs.** 5 important bugs and 6 smaller issues in v1. Two of
+  them made README claims false: R1 (important) and N2 (a nit).
 - **Fixes need review too.** The 003 fix for pass-through types caused a regression the reviewer
   caught twice; the agent reverted its own design rather than patch a type-name list. The
   workflow tooling (002) needed three gate runs, and the logging change (004) four.
