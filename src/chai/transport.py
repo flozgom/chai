@@ -4,13 +4,18 @@ thin, dumb wrapper over ``clickhouse-connect``."""
 
 from __future__ import annotations
 
+import logging
 import re
+import time
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from chai.config import ClientConfig
 from chai.errors import ClickHouseConnectionError, QueryError
+
+logger = logging.getLogger("chai.transport")
 
 
 @dataclass(frozen=True)
@@ -25,7 +30,10 @@ class RawResult:
 
 class Transport(Protocol):
     def command(
-        self, sql: str, params: Mapping[str, Any] | None = None
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any] | None = None,
     ) -> None: ...  # DDL / statements without a result set
 
     def query(
@@ -41,6 +49,7 @@ class Transport(Protocol):
         rows: Sequence[Sequence[Any]],
         column_names: Sequence[str],
         column_types: Sequence[str],
+        settings: Mapping[str, Any] | None = None,
     ) -> None: ...
 
     def close(self) -> None: ...
@@ -143,9 +152,14 @@ class ClickHouseConnectTransport:
         except Exception as exc:  # auth failures surface as DatabaseError
             raise ClickHouseConnectionError(str(exc)) from exc
 
-    def command(self, sql: str, params: Mapping[str, Any] | None = None) -> None:
+    def command(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any] | None = None,
+    ) -> None:
         try:
-            self._client.command(sql, parameters=dict(params or {}))
+            self._client.command(sql, parameters=dict(params or {}), settings=dict(settings or {}))
         except Exception as exc:
             raise _query_error(exc, sql) from exc
 
@@ -202,6 +216,7 @@ class ClickHouseConnectTransport:
         rows: Sequence[Sequence[Any]],
         column_names: Sequence[str],
         column_types: Sequence[str],
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
         from clickhouse_connect.datatypes.registry import get_from_name
 
@@ -211,9 +226,155 @@ class ClickHouseConnectTransport:
                 [list(r) for r in rows],
                 column_names=list(column_names),
                 column_types=[get_from_name(t) for t in column_types],
+                settings=dict(settings or {}),
             )
         except Exception as exc:
             raise _query_error(exc, f"INSERT INTO {table}") from exc
 
     def close(self) -> None:
         self._client.close()
+
+
+# --------------------------------------------------------------------------- logging
+
+_ERROR_NAME_RE = re.compile(r"\(([A-Z][A-Z0-9_]*)\)\s*$")
+
+
+class LoggingTransport:
+    """Wraps any ``Transport``: gives every statement a ``query_id`` and logs it at DEBUG.
+
+    The logging contract (docs/specs/architecture.md, "Logging"): SQL text, parameter *names*,
+    settings, elapsed time and row counts; on failure only the ClickHouse error code and name.
+    Never parameter values, row data or error text. ``Client`` always wraps its transport in
+    this, so the contract holds for the real driver and for test fakes alike. With DEBUG off,
+    the per-statement cost is the ``query_id`` (mostly) plus a settings and summary copy.
+    """
+
+    def __init__(self, inner: Transport) -> None:
+        self.inner = inner
+
+    def command(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any] | None = None,
+    ) -> None:
+        qid, sent = _with_query_id(settings)
+        if not logger.isEnabledFor(logging.DEBUG):
+            self.inner.command(sql, params, sent)
+            return
+        _log_start("command", qid, sql, params, settings)
+        start = time.perf_counter()
+        try:
+            self.inner.command(sql, params, sent)
+        except Exception as exc:
+            _log_failure("command", qid, exc)
+            raise
+        _log_done("command", qid, start, None)
+
+    def query(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any] | None = None,
+    ) -> RawResult:
+        qid, sent = _with_query_id(settings)
+        if not logger.isEnabledFor(logging.DEBUG):
+            raw = self.inner.query(sql, params, sent)
+        else:
+            _log_start("query", qid, sql, params, settings)
+            start = time.perf_counter()
+            try:
+                raw = self.inner.query(sql, params, sent)
+            except Exception as exc:
+                _log_failure("query", qid, exc)
+                raise
+            _log_done("query", qid, start, len(raw.rows))
+        summary = dict(raw.summary)
+        summary["query_id"] = qid
+        return RawResult(raw.column_names, raw.column_types, raw.rows, summary)
+
+    def insert(
+        self,
+        table: str,
+        rows: Sequence[Sequence[Any]],
+        column_names: Sequence[str],
+        column_types: Sequence[str],
+        settings: Mapping[str, Any] | None = None,
+    ) -> None:
+        qid, sent = _with_query_id(settings)
+        if not logger.isEnabledFor(logging.DEBUG):
+            self.inner.insert(table, rows, column_names, column_types, sent)
+            return
+        logger.debug(
+            "insert %s: %d rows into %s (%s)",
+            qid,
+            len(rows),
+            table,
+            ", ".join(column_names),
+            extra={"chai_op": "insert", "chai_query_id": qid},
+        )
+        start = time.perf_counter()
+        try:
+            self.inner.insert(table, rows, column_names, column_types, sent)
+        except Exception as exc:
+            _log_failure("insert", qid, exc)
+            raise
+        _log_done("insert", qid, start, len(rows))
+
+    def close(self) -> None:
+        self.inner.close()
+
+
+def _with_query_id(settings: Mapping[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    qid = str(uuid.uuid4())
+    return qid, {**(settings or {}), "query_id": qid}
+
+
+def _log_start(
+    op: str,
+    qid: str,
+    sql: str,
+    params: Mapping[str, Any] | None,
+    settings: Mapping[str, Any] | None,
+) -> None:
+    logger.debug(
+        "%s %s: %s | params=%s | settings=%s",
+        op,
+        qid,
+        sql,
+        _param_names(params),
+        dict(settings or {}),
+        extra={"chai_op": op, "chai_query_id": qid},
+    )
+
+
+def _param_names(params: Any) -> Any:
+    """Parameter *names* only. A non-mapping (a list of pairs, a tuple of values) is off-contract
+    but may still reach the driver; its elements can be values, so only its type is logged."""
+    if params is None:
+        return []
+    if isinstance(params, Mapping):
+        return sorted(map(str, params))  # str(): odd key types can't make sorting raise
+    return f"<{type(params).__name__}>"
+
+
+def _log_done(op: str, qid: str, start: float, rows: int | None) -> None:
+    elapsed_ms = round((time.perf_counter() - start) * 1000, 3)
+    extra: dict[str, Any] = {"chai_op": op, "chai_query_id": qid, "chai_elapsed_ms": elapsed_ms}
+    if rows is None:
+        logger.debug("%s %s: ok in %.1f ms", op, qid, elapsed_ms, extra=extra)
+    else:
+        extra["chai_rows"] = rows
+        logger.debug("%s %s: ok in %.1f ms, %d rows", op, qid, elapsed_ms, rows, extra=extra)
+
+
+def _log_failure(op: str, qid: str, exc: Exception) -> None:
+    """Code and name only: ClickHouse error text can echo the offending value. Any other
+    exception (a connection error, a bug in a custom transport) is named by its class only."""
+    if isinstance(exc, QueryError) and exc.code is not None:  # a ClickHouse error, not the driver's
+        match = _ERROR_NAME_RE.search(str(exc))
+        what = f"ClickHouse error {exc.code}" + (f" ({match.group(1)})" if match else "")
+    else:
+        what = type(exc).__name__
+    logger.debug("%s %s: failed: %s", op, qid, what, extra={"chai_op": op, "chai_query_id": qid})

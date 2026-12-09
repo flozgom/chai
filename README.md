@@ -43,6 +43,17 @@ Connection settings come from `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_
 `CLICKHOUSE_SECURE` accepts `1/true/yes/on` or `0/false/no/off`, and anything else is a `ConfigurationError` rather than a silent fall back to plaintext).
 The defaults match `docker-compose.yml`.
 
+**Logging.** The SDK is silent unless your application configures logging. It only adds a
+`NullHandler`, never an output handler. To see what it does, turn on the `chai` loggers:
+`logging.getLogger("chai").setLevel(logging.DEBUG)`, plus a handler (e.g. `logging.basicConfig()`).
+- **What you get:**
+  - DEBUG from `chai.transport` for every statement: the SQL, parameter names, settings, `query_id`, elapsed time and rows;
+  - DEBUG outcomes from `chai.query` and `chai.search`;
+  - INFO from `chai.ingest` when it creates or drops a table and for rows written;
+  - WARNING for lossy inference decisions.
+- **What you never get:** parameter values, row data, embeddings, credentials, or ClickHouse error text. Error text can echo a value; the full text is still on the exception you catch.
+- **Correlation:** `result.stats["query_id"]` finds the statement in `system.query_log`.
+
 ```python
 from chai import Client
 
@@ -91,7 +102,7 @@ with Client.from_env() as ch:
 - **Limitation: SQL can override the limits.** A `SETTINGS max_result_rows=0, max_block_size=…` clause inside the statement wins over the settings we send, so the transfer is no longer bounded. `readonly=2` still blocks writes and the client-side slice still bounds what you get back. We don't reject `SETTINGS`, because that means parsing SQL; the fix belongs on the server ("What I'd build next", item 2).
 - **Renderers.** `.to_records()`, `.to_json()` (deterministic, includes columns/truncation/notes), `.to_markdown()` (GFM, `|` and newlines escaped), and `.to_llm_context()`: one header line (`500 rows (truncated: max_rows — more rows exist) · columns: id Int64, ...`), note bullets, then the table. Truncation is stated in words so a model can't mistake a partial result for a complete one.
 - **Errors.** `QueryError` keeps the ClickHouse `code` and the SQL, and its message is just `Code: 62. DB::Exception: Syntax error ... (SYNTAX_ERROR)`, with the HTTP wrapper, version trailer, URL and stack trace removed, so it can be handed straight back to an agent to fix its SQL. The driver exception is kept as `__cause__`.
-- **Deliberately omitted.** No streaming or pagination (a pipeline that wants 50k rows should use the driver or an `iter_query` next step); no SQL parsing or rewriting (no auto-`LIMIT`, no statement allow-list: the server's `readonly` is the guard); no real tokenizer dependency; `Decimal` is never silently turned into a float; `stats` only exposes `read_rows`, `read_bytes` and `elapsed_ms`.
+- **Deliberately omitted.** No streaming or pagination (a pipeline that wants 50k rows should use the driver or an `iter_query` next step); no SQL parsing or rewriting (no auto-`LIMIT`, no statement allow-list: the server's `readonly` is the guard); no real tokenizer dependency; `Decimal` is never silently turned into a float; `stats` only exposes `read_rows`, `read_bytes`, `elapsed_ms` and `query_id`.
 
 ### Search
 
@@ -132,7 +143,7 @@ change [`003-v1-review-fixes`](docs/plans/003-v1-review-fixes.md):
 - **Pure-Python data path.**
   - Inference, validation and coercion go value by value in Python, and the batch is held in memory.
   - That's fine for agent-sized batches (thousands of rows). It isn't a bulk loader: use the driver's Arrow/pandas inserts for millions of rows.
-- **No observability hooks.** There's a `chai.*` logger, but no metrics, tracing or `query_id` propagation.
+- **Logging, but no metrics or tracing.** There's a logging contract (Quickstart, "Logging"; spec: architecture), and every statement carries a `query_id`. There are no metrics, no OpenTelemetry spans, and callers can't supply their own `query_id` or trace id.
 - **No pydantic: the result types are frozen dataclasses.**
   - **What pydantic is for:** checking untrusted input against a schema known ahead of time. `IngestReport`, `QueryResult` and `SearchResult` are outputs the SDK builds from data it has already checked, so validating them again adds nothing.
   - **It doesn't fit record validation in `ingest` either:**

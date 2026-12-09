@@ -7,6 +7,7 @@ is checked first, so a bad call never costs a round trip. Values are always boun
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from array import array
@@ -20,6 +21,8 @@ from chai.errors import DimensionMismatchError, SearchError
 from chai.models import SearchHit, SearchResult
 from chai.query import VectorMode, coerce_result
 from chai.transport import RawResult, Transport
+
+logger = logging.getLogger("chai.search")
 
 MAX_K = 10_000
 DISTANCE_ALIAS = "__chai_distance"
@@ -95,6 +98,7 @@ def search(
         _SETTINGS,
     )
     if not probe.rows:
+        logger.debug("search %s: no row has a non-empty embedding", table, extra=_EXTRA)
         return SearchResult(
             table=table,
             hits=(),
@@ -102,6 +106,13 @@ def search(
             notes=("the table has no rows with a non-empty embedding",),
         )
     stored = int(probe.rows[0][0])
+    logger.debug(
+        "search %s: stored dimension %d, query dimension %d",
+        table,
+        stored,
+        len(values),
+        extra=_EXTRA,
+    )
     if stored != len(values):
         raise DimensionMismatchError(expected=stored, got=len(values))
 
@@ -116,7 +127,17 @@ def search(
     )
     params: dict[str, Any] = {"q": values, "dim": len(values), "k": k, **filter_params}
     raw = transport.query(sql, params, _SETTINGS)
-    return _build_result(table, raw, k=k, dimension=len(values), vector_mode=vector_mode)
+    result, dropped = _build_result(table, raw, k=k, dimension=len(values), vector_mode=vector_mode)
+    logger.debug(
+        "search %s: %d hits (k=%d, filters on %s, %d dropped for a non-finite distance)",
+        table,
+        len(result.hits),
+        k,
+        ", ".join(name for name, _ in filter_items) or "nothing",  # names only, never values
+        dropped,
+        extra={**_EXTRA, "chai_rows": len(result.hits)},
+    )
+    return result
 
 
 # -- validation -------------------------------------------------------------------------
@@ -276,9 +297,13 @@ def _build_filters(
 # -- results ----------------------------------------------------------------------------
 
 
+_EXTRA: Mapping[str, Any] = {"chai_op": "search"}
+
+
 def _build_result(
     table: str, raw: RawResult, *, k: int, dimension: int, vector_mode: VectorMode
-) -> SearchResult:
+) -> tuple[SearchResult, int]:
+    """The result, and how many rows were dropped for a non-finite distance."""
     if not raw.rows:
         # The driver returns no column names at all for an empty result.
         return SearchResult(
@@ -289,7 +314,7 @@ def _build_result(
                 "no rows matched (rows with an empty, zero-norm or wrong-length embedding, "
                 "or that fail the filters, are excluded)",
             ),
-        )
+        ), 0
     try:
         di = raw.column_names.index(DISTANCE_ALIAS)
     except ValueError:  # pragma: no cover - the server always returns the alias
@@ -319,4 +344,4 @@ def _build_result(
         notes.append(f"{skipped} row(s) with a non-finite distance were dropped")
     return SearchResult(
         table=table, hits=tuple(hits), dimension=dimension, metric="cosine", notes=tuple(notes)
-    )
+    ), skipped

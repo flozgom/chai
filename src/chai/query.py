@@ -14,6 +14,7 @@ import enum
 import functools
 import ipaddress
 import json
+import logging
 import math
 import operator
 import uuid
@@ -25,6 +26,8 @@ from typing import Any, Literal
 from chai.errors import QueryError
 from chai.models import ColumnMeta, JSONValue, QueryResult
 from chai.transport import RawResult, Transport
+
+logger = logging.getLogger("chai.query")
 
 VectorMode = Literal["elide", "full"]
 TokenCounter = Callable[[str], int]
@@ -361,6 +364,9 @@ def _stats(summary: Mapping[str, Any]) -> dict[str, Any]:
     elapsed_ns = as_int("elapsed_ns")
     if elapsed_ns is not None:
         stats["elapsed_ms"] = round(elapsed_ns / 1_000_000, 3)
+    query_id = summary.get("query_id")
+    if isinstance(query_id, str) and query_id:
+        stats["query_id"] = query_id  # matches system.query_log (spec: Logging, correlation)
     return stats
 
 
@@ -497,7 +503,7 @@ def run_query(
     raw = transport.query(statement, params, settings)
     if not raw.rows and not raw.column_names:
         raw = _with_described_columns(transport, statement, params, raw, readonly)
-    return coerce_result(
+    result = coerce_result(
         raw,
         max_rows=max_rows,
         max_tokens=max_tokens,
@@ -505,6 +511,17 @@ def run_query(
         vector_mode=vector_mode,
         max_cell_chars=max_cell_chars,
     )
+    if logger.isEnabledFor(logging.DEBUG):
+        qid = result.stats.get("query_id")
+        cut = f" (truncated: {result.truncation_reason})" if result.truncated else ""
+        logger.debug(
+            "query %s: %d rows returned%s",
+            qid,
+            result.row_count,
+            cut,
+            extra={"chai_op": "query", "chai_query_id": qid, "chai_rows": result.row_count},
+        )
+    return result
 
 
 def _check_limit(name: str, value: Any, *, optional: bool) -> Any:

@@ -452,10 +452,11 @@ class FailingOnSecondInsert(FakeTransport):
         rows: Sequence[Sequence[Any]],
         column_names: Sequence[str],
         column_types: Sequence[str],
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
         if len(self.of("insert")) == 1:
             raise QueryError("Code: 241. DB::Exception: Memory limit exceeded", code=241)
-        super().insert(table, rows, column_names, column_types)
+        super().insert(table, rows, column_names, column_types, settings)
 
 
 def test_partial_failure_raises_ingest_error_with_rows_written() -> None:

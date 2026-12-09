@@ -95,7 +95,8 @@ class QueryResult:
     truncated: bool = False
     truncation_reason: str | None = None  # "max_rows" | "max_tokens"
     notes: tuple[str, ...] = ()  # coercions applied (NaN -> null, vectors elided, ...)
-    stats: dict[str, Any] = field(default_factory=dict)  # read_rows, read_bytes, elapsed_ms
+    # read_rows, read_bytes, elapsed_ms, query_id
+    stats: dict[str, Any] = field(default_factory=dict)
 
     def to_records(self) -> list[dict[str, JSONValue]]:
         """The rows as a plain ``list[dict]`` (JSON-safe values only)."""

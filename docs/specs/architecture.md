@@ -1,7 +1,7 @@
 # Spec: architecture
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`004-logging`](../plans/004-logging.md) (Logging; proposed). Before that, [`002-workflow-controls`](../plans/002-workflow-controls.md) (Enforcement), and before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`004-logging`](../plans/004-logging.md) (Logging). Before that, [`002-workflow-controls`](../plans/002-workflow-controls.md) (Enforcement), and before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: ground rules, architecture, logging, cross-cutting flagged concerns.
 
 ## Ground rules
@@ -46,6 +46,7 @@ chai.Client                       <- the only class users need
 - Errors form a single hierarchy rooted at `ChaiError`. Every driver exception is wrapped and keeps its ClickHouse error code.
 - Identifiers are validated and backtick-quoted by `_sql.quote_identifier`. Values are **always** bound as server-side parameters, never interpolated into SQL.
 - Table introspection goes through a single helper, `_introspect.describe_table()`, used by both ingest and search.
+- **`Transport` Protocol (since 004):** `command` and `insert` take an optional `settings` mapping, as `query` always did; it carries the `query_id`. `Client(transport=...)` accepts any object with these signatures, and a custom transport written against the v1 signatures must add the parameter.
 
 ## Logging
 
@@ -63,7 +64,7 @@ A contract, not a convenience. It's stdlib `logging` only, with no dependency. I
   | DEBUG | Operation outcome: rows returned, `truncated` and its reason (query); probe dimension and hit count (search); rows dropped for a non-finite distance (search); chunk progress (ingest) | `chai.query`, `chai.search`, `chai.ingest` |
   | INFO | State changes only: `CREATE TABLE` issued (table, column count), `DROP TABLE` issued, and per call "wrote N of M rows (K rejected)" | `chai.ingest` |
   | WARNING | Lossy or surprising decisions, one per WARNING `InferenceDecision` (unchanged from v1) | `chai.ingest` |
-  | ERROR | **Never** for exceptions the SDK raises. The `ChaiError` is the report, and logging it as well would report every failure twice. A failed statement gets a DEBUG line with its `query_id` and ClickHouse error **code and name** only. | n/a |
+  | ERROR | **Never** for exceptions the SDK raises. The `ChaiError` is the report, and logging it as well would report every failure twice. A failed statement gets a DEBUG line with its `query_id` and the ClickHouse error **code and name** only; any other exception is named by its class only. A partly failed ingest still gets its INFO "wrote N of M rows (K rejected), then chunk i/n failed"; a `QueryError` without a ClickHouse code (raised by the driver) is named by class. | n/a |
 - **Never logged, at any level:**
   - parameter values;
   - row or cell data, including inserted rows and query results;
@@ -77,7 +78,10 @@ A contract, not a convenience. It's stdlib `logging` only, with no dependency. I
   - `QueryResult.stats["query_id"]` returns it, so a caller can find the statement in `system.query_log`.
   - It's generated in the transport, the single I/O seam.
 - **Structured fields.** Every record carries `extra` fields with a `chai_` prefix, which avoids clashes with `LogRecord` attributes: `chai_op`, `chai_query_id`, `chai_elapsed_ms` and `chai_rows`, whichever apply. Plain handlers ignore them; JSON log pipelines get them for free.
-- **Logging never changes behaviour.** A handler that raises is contained by `logging` itself (`Handler.handleError`), so it can't change a result or raise into the caller. Results are identical with logging off and with `chai` at DEBUG.
+- **Logging never changes behaviour.** Results are identical with logging off and with `chai` at DEBUG.
+  - A standard handler whose output fails (a full disk, a closed stream) is contained by `logging` itself (`Handler.handleError`), so it can't change a result or raise into the caller.
+  - A custom handler whose `emit()` raises is the application's bug and propagates, as it would from any library that logs.
+  - With DEBUG off, the per-statement cost is mostly generating the `query_id` (`uuid4`, ~1.6 µs), plus copying the settings and summary: about 3.7 µs per statement in all (plan 004, Departures).
 
 ## Flagged concerns (design-stage risks, with owner decisions)
 

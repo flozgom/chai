@@ -12,7 +12,7 @@ from chai import search as _search
 from chai.config import ClientConfig
 from chai.models import IngestReport, QueryResult, SearchResult
 from chai.schema.inference import OnConflict
-from chai.transport import ClickHouseConnectTransport, Transport
+from chai.transport import ClickHouseConnectTransport, LoggingTransport, Transport
 
 
 class Client:
@@ -31,7 +31,8 @@ class Client:
         transport: Transport | None = None,
     ) -> None:
         self.config = config or ClientConfig()
-        self._transport = transport or ClickHouseConnectTransport(self.config)
+        # Every statement goes through LoggingTransport: query_id + DEBUG trail (spec: Logging).
+        self._transport = LoggingTransport(transport or ClickHouseConnectTransport(self.config))
 
     @classmethod
     def from_env(cls) -> Client:

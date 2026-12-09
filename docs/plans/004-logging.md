@@ -1,6 +1,6 @@
 # Plan 004: a logging contract
 
-> **Status:** accepted by the code owner on 2026-12-09; building. Reads [intent 004](../intents/004-logging.md)
+> **Status:** done. Accepted by the code owner through `/gate` on 2026-12-09. Reads [intent 004](../intents/004-logging.md)
 > and the accepted spec diff (`39eda07`): `docs/specs/architecture.md` "Logging", plus one bullet
 > each in `ingest.md`, `query.md` and `search.md`.
 
@@ -89,6 +89,94 @@ own outcome lines (`chai.query`, `chai.search`, `chai.ingest`).
 
 **Gates:** `make check`, `make test-matrix` (Protocol and typing changed), `make quickstart` and `make example`, whose output must be unchanged because logging is off by default. Then `/gate`.
 
+## Departures from the plan
+
+- **`FakeTransport` records `query_id` in a field of its own (`Call.query_id`)**, not inside `Call.settings`.
+  - The first wiring made 7 pre-existing tests fail: they assert the SDK's exact settings (`settings == {"readonly": 2}`, `settings is None`), and the wrapper's `query_id` had been mixed in.
+  - The fix is in the **fixture**, so `Call.settings` keeps meaning "the settings the SDK chose". **No test expectation changed.**
+  - One test-local fake subclass (`test_ingest.py::FailingOnSecondInsert.insert`) gained the new `settings` parameter in its signature. Its assertions are unchanged.
+- **The performance budget was missed.** The target was ≤ +10% on 1,000 queries through a fake transport with logging off.
+  - Measured as best of 7: the coordinator's runs gave HEAD 27.2–27.8 ms and the build 30.8–30.9 ms. The first gate's verifier measured **+13.7% to +14.0%**, and the second gate's verifier **+12.6% to +12.7%** (27.5–27.7 → 31.0–31.2 ms). **Take about +13% (12.6–14.0% across runs)**. The coordinator's "+11%, about 1 point over" understated it.
+  - The first version was +15.8%. Calling `isEnabledFor` once per statement, skipping the timing when DEBUG is off, and building the `RawResult` directly cut it.
+  - The remaining ~3.7 µs per statement is about 1.6 µs for `str(uuid.uuid4())`, plus copying the settings and summary.
+  - A fork-safe faster id exists (`os.urandom(16).hex()`, hand-formatted as a UUID4: about 1.0 µs against 1.6 µs). It would still leave about +12%, so it isn't adopted. The coordinator's earlier claim that faster ids "risk collisions across forked workers" is only true for counters or private PRNGs, and is withdrawn as a general claim.
+  - In absolute terms it's about 3.7 µs per statement, against a network round trip in milliseconds. Inference and validation benchmarks are unchanged (1.58 s and 0.21 s). **For the code owner to accept.**
+- **Architecture spec wording made precise.** "A handler that raises is contained" is true for standard handlers whose output fails (`Handler.handleError`, proven by Proof 5 with a stream that raises). A custom `emit()` that raises propagates, as with any library that logs, and the spec now says so.
+- **`search` logs a line when the probe finds no non-empty embedding**, which the plan didn't list.
+
+- **After the first gate (Review log):**
+  - the lossy-decision WARNING carries `chai_op`;
+  - the wrapper closes the trail for *any* exception, named by class;
+  - a partly failed ingest logs "wrote N of M rows, then chunk i/n failed" at INFO;
+  - the `Transport` signature change is documented in the architecture spec.
+
+  Each fix was red first (3 failures: no `chai_op` on the WARNING, no "failed" line for a `RuntimeError`, no rows-written line after a partial failure).
+
+## Proof results (2026-12-09)
+
+**Red** (tests written first, no implementation): **10 failed, 2 passed**.
+- The failures were `KeyError: 'query_id'`, and missing transport and outcome records (`0 == 2`, `0 == 6`, `1 > 10`).
+- The two that already passed are guards that hold today: silent-by-default (Proof 1) and the failing handler (Proof 5b).
+
+**Green:**
+- `make check`: `All checks passed!` · `Success: no issues found in 16 source files` · **873 passed** (853 + 20 new, integration included).
+- `make test-matrix`: `774 passed, 99 deselected`, four times (3.10–3.13).
+- `make quickstart`: output **identical to HEAD** (diffed), so logging is silent by default.
+- `make example`: no traceback.
+
+| Proof | Test | Result |
+|---|---|---|
+| 1 | `test_silent_when_the_application_configures_no_logging` (subprocess; and with the NullHandler stripped, `lastResort` prints the WARNING, showing the test isn't vacuous) | pass |
+| 2 | `test_every_statement_gets_a_fresh_query_id`, `test_callers_settings_are_not_mutated` | pass |
+| 3 | `test_query_logs_two_statement_lines_and_one_outcome`, `test_search_logs_dimension_hits_and_dropped`, `test_ingest_levels` | pass |
+| 4 | `test_values_never_reach_the_logs` (sentinels in params, rows, filters, embeddings, query vector, password, server error text), `test_non_mapping_params_never_leak_values` (×3) | pass |
+| 5 | `test_results_identical_with_logging_off_and_at_debug`, `test_a_failing_handler_does_not_change_the_call`, `test_debug_logging_never_turns_bad_input_into_a_different_error` | pass |
+| 6 | `test_failures_log_debug_only_and_reraise_the_same_exception`, `test_non_chai_exception_from_inner_transport_still_closes_the_trail`, `test_partial_ingest_failure_logs_rows_written`, `test_driver_side_query_error_without_code_is_named_by_class`, `test_every_ingest_call_logs_its_outcome_with_consistent_counts` | pass |
+| 7 | `integration/test_logging.py::test_logged_query_ids_are_in_system_query_log` (Select / Create / Insert kinds match) | pass |
+| 8 | `integration/test_logging.py::test_values_never_reach_the_logs_with_the_real_driver` | pass |
+
 ## Review log
 
-(empty)
+### 2026-12-09: first `/gate` run
+
+**Verifier: PASS.** It reproduced the red run exactly (10 failed, 2 passed) at HEAD. It measured the performance cost at **+13.7% to +14.0%**, not the plan's +11%. **Reviewer: 1 Important, 5 nits.** Every finding was in code or claims the coordinator had just written, so the change went back to build.
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| L1 | Important | The lossy-decision WARNING had no `chai_*` extras, breaking the spec's "every record carries `chai_` fields" | **Fixed**, red first |
+| L2 | Nit | A non-`ChaiError` from the inner transport left a "before" line with no "failed" line | **Fixed**: any exception closes the trail, named by class only; red first |
+| L3 | Nit | A partly failed ingest logged no rows-written line | **Fixed**: INFO "wrote N of M rows, then chunk i/n failed"; red first |
+| L4 | Nit | The fork-collision argument against faster ids was too broad; `os.urandom` is fork-safe and ~0.6 µs cheaper | **Departure corrected**: claim withdrawn; still ~+12% with it, so `uuid4` kept; the budget miss (about +13%) is for the owner |
+| L5 | Nit | The `Transport` signature change was undocumented; `models.py` comment stale; "only cost" wording loose | **Fixed** (architecture spec Architecture section; comment; wording) |
+
+### 2026-12-09: second `/gate` run
+
+**Verifier: PASS.** It re-measured the cost at +12.6% to +12.7%, so the plan's "~+14%" was reworded to "about +13% (12.6–14.0%)". **Reviewer: 1 Important, 4 nits.** All were in the coordinator's code or docs, so the change went back to build. Each code fix was red first (3 failures).
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| L6 | Important | At DEBUG only, `sorted(params)` raised a bare `TypeError` for mixed-type keys, so logging changed behaviour and broke invariant 4 | **Fixed**: `sorted(map(str, ...))`; test compares WARNING and DEBUG |
+| L7 | Nit | A `QueryError` with no code printed "ClickHouse error None (…)", and a driver message's trailing `(NAME)` was logged | **Fixed**: code and name only when `code` is set, otherwise the class name |
+| L8 | Nit | An empty batch into an existing table logged no outcome line | **Fixed**: "wrote 0 of 0 rows (0 rejected)" |
+| L9 | Nit | M in "wrote N of M" meant received rows on success but valid rows on failure, and the failure line had no rejected count | **Fixed**: both lines use rows received, and both include "(K rejected)" |
+| L10 | Nit | README "never adds handlers" contradicted the `NullHandler` | **Fixed** |
+
+### 2026-12-09: third `/gate` run
+
+**Verifier: PASS.** **Reviewer: 1 Important, 0 pre-existing, 0 nits.** It confirmed L6–L10 and made a full pass over every expression evaluated only at DEBUG.
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| L11 | Important | "Names only" held only for a `Mapping`. A list of `(name, value)` pairs, which the driver accepts, was logged verbatim at DEBUG, values included (breaking invariant 10) | **Fixed**, red first (3 sentinel leaks reproduced): a non-mapping is logged as its type only (`params=<list>`) |
+
+
+### 2026-12-09: fourth `/gate` run, accepted by the code owner
+
+**Verifier: PASS.** **Reviewer: 0 Important, 2 pre-existing, 1 nit.**
+
+| # | Severity | Finding | Disposition |
+|---|---|---|---|
+| L12 | Pre-existing | With `extra_columns="ignore"`, an extra record key is logged verbatim at WARNING: unvalidated, `str()` of non-str keys, no length cap | **Scheduled** for a follow-up change: escape with `%r` and cap the length |
+| L13 | Pre-existing | A non-str table name raises a bare `AttributeError` from `table.split(".")` (invariant 4) | **Scheduled** for a follow-up bug fix, failing test first |
+| L14 | Nit | `_param_names` calls `str()` on non-str Mapping keys | **Scheduled**: fixed in the same follow-up |
+| — | Departure | Performance budget ≤ +10% missed at about +13% (12.6–14.0%), ~3 µs per statement | **Accepted by the code owner** |

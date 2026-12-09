@@ -156,3 +156,11 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
 - **Consistency fixes from the Session 4 evaluation:** the 3.13 classifier, `__future__` in the `__init__.py` files, and the stale PLAN references here.
 - **Left to the human:** a `LICENSE` file (it needs a copyright line).
 - **Follow-up:** at the code owner's request, an MIT `LICENSE` was added ("Copyright (c) 2026 Paco", from the git author name). `pyproject.toml` uses PEP 639 license fields; `uv build` ships the file and writes `License-Expression: MIT`.
+
+## Session 4, continued: change 004, logging (2026-12-09)
+
+- **Prompt:** "there is not any logging in the code, am I right?" The code owner then accepted each artifact in turn: intent, spec diff, plan.
+- **Verified before specifying:** `query_id` support was probed on clickhouse-connect 1.14.0 and server 25.8.33.6. There's no driver argument, but the `query_id` setting works for `query`, `command` and `insert` (including under `readonly=2`), reaches `system.query_log` and is echoed in the summary. That turned an open question into a firm design decision.
+- **Tests first:** 10 red and 2 guards, then green.
+- **The fixture absorbed the wrapper.** When the `query_id` made 7 old tests fail, the fix went into `FakeTransport` (record the id separately), not into any test expectation.
+- **A self-imposed budget was missed and disclosed rather than gamed:** +11% against ≤ +10%. A faster non-UUID id would have met it but risked fork collisions, so the trade-off went to the code owner.

@@ -47,6 +47,7 @@ If a test fails, fix the code, not the test. Never skip, xfail or delete a faili
 7. Validation collects every bad row, not just the first.
 8. Public API = `chai.__all__`, kept in sync with README and `test_public_api_exports`.
 9. One runtime dependency (`clickhouse-connect`).
+10. Never log values: parameter values, rows, embeddings, credentials or ClickHouse error text. Log only names, counts, error codes and `query_id` (spec: architecture, "Logging").
 
 **Tests:** unit tests use `fake`/`client` from `tests/conftest.py` and assert on the SQL, params
 and settings in `fake.calls`. Integration tests are marked `integration` and use `live_client`

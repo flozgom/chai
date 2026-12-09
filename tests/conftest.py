@@ -22,6 +22,18 @@ class Call:
     rows: list[tuple[Any, ...]] | None = None
     column_names: tuple[str, ...] | None = None
     column_types: tuple[str, ...] | None = None
+    query_id: str | None = None  # set by LoggingTransport; kept out of `settings`
+
+
+def _split_query_id(
+    settings: Mapping[str, Any] | None,
+) -> tuple[Mapping[str, Any] | None, str | None]:
+    """``LoggingTransport`` adds a ``query_id`` to every call's settings. Record it separately,
+    so ``Call.settings`` keeps meaning "the settings the SDK chose" (None if it chose none)."""
+    if settings is None or "query_id" not in settings:
+        return settings, None
+    rest = {k: v for k, v in settings.items() if k != "query_id"}
+    return (rest or None), str(settings["query_id"])
 
 
 @dataclass
@@ -39,8 +51,14 @@ class FakeTransport:
     def respond(self, sql_contains: str, result: RawResult) -> None:
         self.responses.append((sql_contains, result))
 
-    def command(self, sql: str, params: Mapping[str, Any] | None = None) -> None:
-        self.calls.append(Call("command", sql=sql, params=params))
+    def command(
+        self,
+        sql: str,
+        params: Mapping[str, Any] | None = None,
+        settings: Mapping[str, Any] | None = None,
+    ) -> None:
+        settings, qid = _split_query_id(settings)
+        self.calls.append(Call("command", sql=sql, params=params, settings=settings, query_id=qid))
 
     def query(
         self,
@@ -48,7 +66,8 @@ class FakeTransport:
         params: Mapping[str, Any] | None = None,
         settings: Mapping[str, Any] | None = None,
     ) -> RawResult:
-        self.calls.append(Call("query", sql=sql, params=params, settings=settings))
+        settings, qid = _split_query_id(settings)
+        self.calls.append(Call("query", sql=sql, params=params, settings=settings, query_id=qid))
         for i, (needle, result) in enumerate(self.responses):
             if needle in sql:
                 del self.responses[i]
@@ -61,10 +80,14 @@ class FakeTransport:
         rows: Sequence[Sequence[Any]],
         column_names: Sequence[str],
         column_types: Sequence[str],
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
+        settings, qid = _split_query_id(settings)
         self.calls.append(
             Call(
                 "insert",
+                settings=settings,
+                query_id=qid,
                 table=table,
                 rows=[tuple(r) for r in rows],
                 column_names=tuple(column_names),

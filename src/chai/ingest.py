@@ -120,7 +120,24 @@ def _ingest_new(
     names = list(inferred.columns)
     types = [t.to_clickhouse() for t in inferred.columns.values()]
     transport.command(_create_table_sql(table, inferred.columns, order_by))
-    written = _insert_chunks(transport, table, rows, names, types, batch_size, created_table=True)
+    logger.info(
+        "ingest into %s: CREATE TABLE issued (%d columns)",
+        table,
+        len(names),
+        extra={"chai_op": "ingest"},
+    )
+    written = _insert_chunks(
+        transport,
+        table,
+        rows,
+        names,
+        types,
+        batch_size,
+        created_table=True,
+        received=len(batch),
+        rejected=len({e.index for e in errors}),
+    )
+    _log_written(table, written, len(batch), errors)
     return IngestReport(
         table=table,
         created_table=True,
@@ -195,6 +212,7 @@ def _ingest_existing(
             )
         )
     if not batch:
+        _log_written(table, 0, 0, [])
         return IngestReport(table, False, 0, 0, table_schema, tuple(decisions))
 
     # One pass over the records: which keys are used, and which python types the extras had.
@@ -318,8 +336,17 @@ def _ingest_existing(
     _log_warnings(table, decisions)
 
     written = _insert_chunks(
-        transport, table, rows, list(schema), insert_types, batch_size, created_table=False
+        transport,
+        table,
+        rows,
+        list(schema),
+        insert_types,
+        batch_size,
+        created_table=False,
+        received=len(batch),
+        rejected=len({e.index for e in errors}),
     )
+    _log_written(table, written, len(batch), errors)
     return IngestReport(
         table=table,
         created_table=False,
@@ -391,7 +418,13 @@ def _validation_error(errors: Sequence[RowError], total: int) -> RecordValidatio
 def _log_warnings(table: str, decisions: Sequence[InferenceDecision]) -> None:
     for d in decisions:
         if d.severity is Severity.WARNING:
-            logger.warning("ingest into %s: column %s: %s", table, d.column, d.reason)
+            logger.warning(
+                "ingest into %s: column %s: %s",
+                table,
+                d.column,
+                d.reason,
+                extra={"chai_op": "ingest"},
+            )
 
 
 def _insert_chunks(
@@ -403,13 +436,34 @@ def _insert_chunks(
     batch_size: int,
     *,
     created_table: bool,
+    received: int,
+    rejected: int,
 ) -> int:
     written = 0
-    for start in range(0, len(rows), batch_size):
+    n_chunks = -(-len(rows) // batch_size)
+    for i, start in enumerate(range(0, len(rows), batch_size), 1):
         chunk = rows[start : start + batch_size]
+        logger.debug(
+            "ingest into %s: chunk %d/%d, %d rows",
+            table,
+            i,
+            n_chunks,
+            len(chunk),
+            extra={"chai_op": "ingest", "chai_rows": len(chunk)},
+        )
         try:
             transport.insert(table, chunk, names, types)
         except Exception as exc:
+            logger.info(
+                "ingest into %s: wrote %d of %d rows (%d rejected), then chunk %d/%d failed",
+                table,
+                written,
+                received,
+                rejected,
+                i,
+                n_chunks,
+                extra={"chai_op": "ingest", "chai_rows": written},
+            )
             created = " The table was created by this call." if created_table else ""
             raise IngestError(
                 f"insert into {table!r} failed after {written} of {len(rows)} valid row(s) "
@@ -426,3 +480,17 @@ def drop_table(transport: Transport, table: str, *, if_exists: bool = True) -> N
     """``DROP TABLE [IF EXISTS] <table>``. The name is validated and quoted."""
     split_table(table)
     transport.command(f"DROP TABLE {'IF EXISTS ' if if_exists else ''}{quote_table(table)}")
+    logger.info("DROP TABLE issued for %s", table, extra={"chai_op": "drop_table"})
+
+
+def _log_written(table: str, written: int, received: int, errors: Sequence[RowError]) -> None:
+    """Counts only, never row values (spec: Logging)."""
+    rejected = len({e.index for e in errors})
+    logger.info(
+        "ingest into %s: wrote %d of %d rows (%d rejected)",
+        table,
+        written,
+        received,
+        rejected,
+        extra={"chai_op": "ingest", "chai_rows": written},
+    )

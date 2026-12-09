@@ -1,7 +1,7 @@
 # Spec: ingest
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`004-logging`](../plans/004-logging.md) (logging; proposed). Before that, [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R1–R5, N4). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`004-logging`](../plans/004-logging.md) (logging). Before that, [`003-v1-review-fixes`](../plans/003-v1-review-fixes.md) (R1–R5, N4). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: `Client.ingest`, schema inference, validation, `drop_table`.
 
 ## Type lattice (per column, merged across rows)
