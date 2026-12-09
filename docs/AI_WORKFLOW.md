@@ -163,5 +163,11 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
 - **Verified before specifying:** `query_id` support was probed on clickhouse-connect 1.14.0 and server 25.8.33.6. There's no driver argument, but the `query_id` setting works for `query`, `command` and `insert` (including under `readonly=2`), reaches `system.query_log` and is echoed in the summary. That turned an open question into a firm design decision.
 - **Tests first:** 10 red and 2 guards, then green.
 - **The fixture absorbed the wrapper.** When the `query_id` made 7 old tests fail, the fix went into `FakeTransport` (record the id separately), not into any test expectation.
-- **A self-imposed budget was missed and disclosed rather than gamed:** +11% against ≤ +10%. A faster non-UUID id would have met it but risked fork collisions, so the trade-off went to the code owner.
+- **A self-imposed budget was missed and disclosed rather than gamed:** about +13% (12.6–14.0% across the gate runs) against ≤ +10%. The coordinator first reported +11%; the verifier's re-measurement corrected it. A faster `os.urandom` id would still have missed the budget (~+12%), so `uuid4` was kept and the code owner accepted the miss.
 - **Scope decision:** the code owner kept the remaining findings (L12–L14) out of scope for the take-home, and didn't open an intent 005 for work that wouldn't be built. They're disclosed under README "Open issues" instead, and plan 004's review log says "Deferred" rather than "Scheduled".
+
+## Session 5: README trim and consistency pass (2026-12-09)
+
+- **Prompt:** an evaluation against the brief found one departure: the "short README" was about 4,600 words and repeated the living specs. The code owner asked for a trim that keeps what matters, plus an architecture diagram.
+- **What changed:** the README now gives each decision and its tradeoff, and links to `docs/specs/` for the full behaviour (about 2,750 words). It adds two Mermaid diagrams (architecture, gated workflow) and a public-API list (invariant 8). Docs only, so no intent or plan: like the licence commit, it went to the code owner's accept after `/gate`.
+- **Stale statements fixed** (found by a fresh-context subagent preparing the code owner's interview notes): "CI hasn't run on GitHub" (it now runs green), the 004 overhead quoted as +11% here (it's about +13%), AGENTS.md "Active" listing only 001–003, and intent 003's status still "proposed".

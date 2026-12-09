@@ -1,10 +1,10 @@
 # Intent 003: fix the v1 review findings
 
-> **Status:** proposed, awaiting the code owner's acceptance. Scope comes from the code owner's
+> **Status:** accepted by the code owner on 2026-12-09 and built (committed as `13584ee`). Scope comes from the code owner's
 > triage in [plan 001, Review log](../plans/001-sdk-v1.md#review-log) (R1–R6, N1–N5).
 > **Ordering:** intent 002 proposed doing the workflow controls first. On 2026-12-09 the code
 > owner asked for these fixes first: open correctness bugs weigh more on the submission than
-> the controls do. 002 stays proposed.
+> the controls do. 002 was built afterwards (`310a210`).
 
 ## Problem
 
