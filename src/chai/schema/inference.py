@@ -1,4 +1,4 @@
-"""Schema inference over a batch of records. See docs/PLAN.md §2 for the lattice.
+"""Schema inference over a batch of records. See docs/specs/ingest.md for the lattice.
 
 Inference is a single pass that gathers per-column statistics (``_Stats``, recursive
 for lists) followed by a resolution step that maps the statistics onto one

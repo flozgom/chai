@@ -14,7 +14,7 @@ A lightweight Python SDK for using ClickHouse in AI applications. It has three o
 - **`query`**: runs SQL and returns bounded, JSON-safe results shaped for LLMs and pipelines.
 - **`search`**: returns the top-k rows by cosine similarity over an embedding column.
 
-> Status: scaffold. See [`docs/PLAN.md`](docs/PLAN.md) for the design and roadmap.
+> Built with an AI-native workflow: every change goes from an [intent](docs/intents/) to the living [specs](docs/specs/) to a [plan](docs/plans/), and is checked against [`REVIEW.md`](REVIEW.md). Details are under "AI workflow" below.
 
 ## Quickstart
 

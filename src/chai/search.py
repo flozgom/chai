@@ -1,4 +1,4 @@
-"""Exact (brute-force) cosine similarity search (docs/PLAN.md §4).
+"""Exact (brute-force) cosine similarity search (docs/specs/search.md).
 
 Everything that can be checked without a server (``k``, the vector, identifiers, filter shape)
 is checked first, so a bad call never costs a round trip. Values are always bound as

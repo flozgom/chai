@@ -46,3 +46,27 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
 - **Changed or rejected:**
   - The first scaffold used hatchling, pip, and `[project.optional-dependencies]`.
   - It was switched to uv: the `uv_build` backend, a PEP 735 dependency group, `uv.lock`, and `.python-version` pinned to 3.10.
+
+## Session 3: adopting the AI-native SDLC playbook (2026-12-09)
+
+- **Prompt:** follow the pattern in Anthropic's "The AI-native SDLC playbook"
+  (claude.com/resources/articles/the-ai-native-sdlc-playbook).
+- **Process:**
+  - A web-fetch subagent summarised the article.
+  - The coordinator mapped its six stages (Plan → Design → Build → Test → Deploy → Maintain) onto this repo and presented the gaps.
+  - The human chose: retrofit the v1 chain, *labelled as reconstructed*; the agent commits at each gate; REVIEW.md plus verifier and reviewer subagents.
+  - The human declined hooks, CI and evals for now.
+- **Generated:**
+  - A baseline commit `382eeea` (the repo had no commits, so there was no audit trail).
+  - `docs/PLAN.md` split into `intent/001-sdk-v1/{intent,spec,plan}.md`, with content moved, not rewritten. The spec gained the "flagged concerns" table; the plan gained a Proof section mapping claims to tests.
+  - `REVIEW.md`: three passes, at most five nits, a do-not-report list, and dismissals recorded.
+  - `.claude/agents/verifier.md` and `reviewer.md`: report-only, fresh context, Sonnet.
+  - `AGENTS.md` rewritten to fit on one page, with the gated workflow, a verification block with healthy outputs, and "Things Claude gets wrong", seeded from real v1 mistakes.
+- **Honest gaps:**
+  - v1 was built before the gates existed. Intent, spec and plan were reconstructed, not accepted up front.
+  - v1 code had not had a fresh-context review until this session.
+  - The playbook's Deploy and Maintain controls (hooks, CI, evals, detection) are not adopted. The reason is take-home scope, not oversight.
+- **Layout revision, at the human's request, before the gate was accepted:**
+  - Moved from per-change folders (`intent/001/{intent,spec,plan}.md`) to per-type folders under `docs/`: `docs/intents/`, `docs/specs/`, `docs/plans/`. The repo root keeps only README/AGENTS/CLAUDE/REVIEW.
+  - **Deliberate departure from the playbook:** specs are *living* (`architecture`, `ingest`, `query`, `search`) instead of one per change. Intents and plans are history; a spec should describe current behaviour. The spec gate therefore reviews a diff, and code docstrings can cite a stable spec path.
+  - The human suggested `docs/evals/`. The coordinator pushed back: the playbook's evals test the *agent setup*, not the SDK, so an empty folder would read worse than none. They're left out for now.

@@ -1,4 +1,4 @@
-"""Query execution with an LLM/pipeline-safe output contract (docs/PLAN.md §3).
+"""Query execution with an LLM/pipeline-safe output contract (docs/specs/query.md).
 
 ``coerce_result`` is pure (``RawResult`` -> ``QueryResult``) and holds every coercion and
 truncation rule; ``run_query`` only validates arguments, sets the server-side limits and calls

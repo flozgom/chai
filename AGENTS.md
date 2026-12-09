@@ -1,73 +1,59 @@
 # AGENTS.md
 
-Operating instructions for coding agents working in this repo. Humans should start with `README.md`.
+`chai`: a lightweight Python SDK for ClickHouse in AI apps, offering `ingest` (schema inference), `query`
+(LLM-safe output) and `search` (cosine top-k). It's a graded take-home, so judgment, ergonomics,
+failure handling and documented tradeoffs matter. Humans start with `README.md`.
 
-`chai` is a lightweight Python SDK for using ClickHouse in AI apps. It has three operations:
-`ingest` (with schema inference), `query` (LLM-safe output), and `search` (cosine top-k).
-This is a take-home assessment: reviewers grade engineering judgment, API ergonomics, failure handling, and documented tradeoffs.
+## Workflow (AI-native SDLC)
 
-## Sources of truth
+Every change `NNN-slug` passes through **human gates**. The code owner accepts each artifact
+before the next stage reads it, and the agent then commits it.
 
-- `docs/PLAN.md`: the design (type lattice, query output contract, search design), the test matrix, and the phase checklist. **Read the relevant section before implementing anything.** If you diverge from it, update it in the same change.
-- `README.md`: the graded deliverable. Rationale and tradeoffs live there, not here.
-- `docs/AI_WORKFLOW.md`: a log of AI-assisted sessions. Add an entry for meaningful work.
+1. **`docs/intents/NNN-slug.md`:** problem, outcome, affected users/systems, constraints, open questions.
+2. **`docs/specs/*.md`** (living: `architecture`, `ingest`, `query`, `search`): edited in place, so the spec gate reviews the diff. It covers design plus flagged concerns; the human reviews it but doesn't write it.
+3. **`docs/plans/NNN-slug.md`:** files, order, risks and **Proof** (which tests prove it). Someone who never saw the conversation should be able to implement from it. **If you depart from the plan, update it in the same commit.**
+4. **Build**, then run the `verifier` subagent (fresh context, report-only), then the `reviewer` subagent against `REVIEW.md`. The human approves, then the agent commits. The agent that wrote the code never approves it.
 
-## Commands
+**Bug fixes:** write the failing test first, confirm it fails for the expected reason, and commit it. Then fix the **code**, never the test.
+**Parallel agents:** only on disjoint files. Tasks that share files run one after another.
+**Active:** `001-sdk-v1` (phase 7 open). The log of AI sessions is `docs/AI_WORKFLOW.md`.
 
-The toolchain is uv. Never use bare `pip` or `python`, and never edit `uv.lock` by hand.
+## Commands (uv only; never bare `pip`/`python`; never hand-edit `uv.lock`)
 
-```bash
-uv sync                                  # install / refresh .venv from uv.lock
-uv run pytest -m "not integration"       # unit tests, no Docker needed
-docker compose up -d --wait && uv run pytest   # also runs integration tests
-make check                               # ruff lint + format check, mypy --strict, pytest
-make test-matrix                         # unit tests on Python 3.10–3.13
-make format                              # ruff format + autofix
-uv add <pkg> / uv add --dev <pkg>        # dependencies (runtime deps need a README justification)
-```
+`uv sync` · `make check` (ruff + `mypy --strict` + all tests) · `make test-matrix` (3.10–3.13) ·
+`make format` · `docker compose up -d --wait` (integration tests, examples) · `make quickstart` ·
+`make example` · `uv add [--dev] <pkg>` (a runtime dependency needs a README justification).
 
-## Layout
+## Verification: before reporting any task complete, run these and paste the output
 
-```
-src/chai/
-  client.py        Client facade only; no logic, it delegates to the modules below
-  ingest.py        orchestration: load-or-infer schema -> validate -> DDL -> chunked insert
-  schema/          types.py (ColumnType), inference.py (lattice/merge), validation.py
-  query.py         coerce_result() is pure; run_query() does I/O
-  search.py        cosineDistance SQL + vector/dimension validation
-  models.py        public frozen result dataclasses
-  errors.py        ChaiError hierarchy
-  transport.py     Transport Protocol + the only clickhouse_connect usage
-  _sql.py          identifier validation/quoting
-tests/unit/        FakeTransport-based, always run
-tests/integration/ real ClickHouse, marked `integration`, auto-skip when unreachable
-examples/           quickstart.py (README snippet), end_to_end.py, sample_data.py (shared
-                    records/query_vec); all must stay runnable against docker compose
-```
+| Command | Healthy output ends with |
+|---|---|
+| `make check` | `All checks passed!` · `Success: no issues found in N source files` · `N passed` |
+| `make test-matrix` (if typing or syntax touched) | `N passed, M deselected`, four times |
+| `make quickstart` / `make example` (if public API or examples touched) | the report, the table and the hits, with no traceback |
 
-## Invariants (do not break)
+If a test fails, fix the code, not the test. Never skip, xfail or delete a failing test.
 
-1. **Python 3.10 compatible.** `.python-version` pins 3.10 deliberately. Don't use `StrEnum`, `typing.Self`, `tomllib`, `except*`, or `ExceptionGroup`. Every module starts with `from __future__ import annotations`.
-2. **No value ever goes into SQL as text.** Bind values as server-side parameters (`{name:Type}` + `params`). Identifiers go only through `_sql.quote_identifier` / `quote_table`.
-3. **All I/O goes through `Transport`.** `clickhouse_connect` is imported only in `transport.py`. Library code must not touch `Client._transport` internals beyond the Protocol.
-4. **Only `ChaiError` subclasses escape the SDK.** Wrap driver/stdlib errors with `raise ... from exc`, and keep the ClickHouse error code on `QueryError`.
-5. **Return types are frozen dataclasses from `models.py`.** No driver objects in public results. Query rows contain only JSON values (`None|bool|int|float|str|list|dict`).
-6. **No silent decisions.** Any inference choice the caller didn't make explicitly (widening, nullability, JSON-serialising dicts, UTC assumption, ...) produces an `InferenceDecision`. Anything lossy is `Severity.WARNING`.
-7. **Collect, don't stop at the first error.** Validation reports every bad row (`RowError`), not only the first.
-8. **Public API = `chai.__all__`.** Adding or renaming a public name means updating `__init__.py`, the README, and `test_public_api_exports`.
-9. **One runtime dependency** (`clickhouse-connect`). Adding another needs a justification in the README.
+## Invariants
 
-## Testing conventions
+1. Python 3.10: no `StrEnum`, `Self`, `tomllib`, `except*`. Every module starts with `from __future__ import annotations`.
+2. Values are always bound (`{name:Type}`). Identifiers go only through `_sql.quote_identifier`/`quote_table`.
+3. All I/O goes through `Transport`. `clickhouse_connect` is imported only in `transport.py`.
+4. Only `ChaiError` subclasses escape, via `raise ... from exc`, with the ClickHouse code kept on `QueryError`.
+5. Results are frozen dataclasses from `models.py`. Rows contain JSON values only.
+6. No silent decisions: every inference choice becomes an `InferenceDecision`. Anything lossy is a WARNING.
+7. Validation collects every bad row, not just the first.
+8. Public API = `chai.__all__`, kept in sync with README and `test_public_api_exports`.
+9. One runtime dependency (`clickhouse-connect`).
 
-- Each behavior in `docs/PLAN.md` §5 gets a unit test. Prefer `pytest.mark.parametrize` over copy-pasted tests.
-- Unit tests use the `fake` (`FakeTransport`) and `client` fixtures from `tests/conftest.py`. Assert on the SQL, params, and settings recorded in `fake.calls`, not just on return values.
-- Integration tests: `pytestmark = pytest.mark.integration`, use `live_client` and a unique `table_name`, and clean up after yourself.
-- Keep pure logic (inference, coercion, truncation) free of I/O so it can be tested without fakes.
+**Tests:** unit tests use `fake`/`client` from `tests/conftest.py` and assert on the SQL, params
+and settings in `fake.calls`. Integration tests are marked `integration` and use `live_client`
+plus a unique table, cleaned up afterwards.
 
-## Definition of done (per phase/change)
+## Things Claude gets wrong (seeded from v1; when a mistake happens twice, add it here)
 
-- `make check` is green. Run `make test-matrix` if you touched typing or syntax.
-- Tick the phase checkbox in `docs/PLAN.md`. Resolve or update any "Open questions" you settled.
-- If behavior, a default, or a tradeoff changed, update the matching README section.
-- Append to `docs/AI_WORKFLOW.md`: what was generated, what was accepted, and what was changed.
-- Don't commit or push unless asked.
+- **Running bare `python3`.** pyenv rejects the `.python-version` 3.10 pin. Use `uv run python`.
+- **Trusting `FakeTransport` about the driver.** 9 v1 bugs only showed up against real ClickHouse. Anything that depends on values the driver returns needs an integration test.
+- **Assuming `result_overflow_mode='break'` stops at N rows.** It's block-granular (`docs/specs/query.md`).
+- **Stating ClickHouse version features or settings from memory.** Verify against the running server, or say it's unverified.
+- **Rewriting whole shared files during parallel work.** Use small, targeted edits instead.
