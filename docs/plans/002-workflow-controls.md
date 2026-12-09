@@ -1,6 +1,6 @@
 # Plan 002: workflow controls
 
-> **Status:** accepted by the code owner on 2026-12-09; built, Proof 1–5 and 7 green; awaiting `/gate` (Proof 6). Reads [intent 002](../intents/002-workflow-controls.md).
+> **Status:** done. Accepted by the code owner through `/gate` and committed as `310a210` (2026-12-09). Reads [intent 002](../intents/002-workflow-controls.md).
 > **Spec diff:** `docs/specs/architecture.md` gets one "Enforcement" ground rule. No SDK behaviour changes.
 
 ## Files and order
@@ -45,13 +45,13 @@
 - [x] Build 1–3 (hook, settings, `/gate`); Proof 1–4
 - [x] Build 4 (CI); Proof 5
 - [x] Docs 5–8; Proof 7
-- [ ] `/gate` (Proof 6); code owner approves; commit
+- [x] `/gate` (Proof 6); code owner approves; commit (`310a210`)
 
 ## Departures from the plan
 
 - **CI also runs `make quickstart` and `make example`** in the integration job, not only `make test-integration`. The README tells reviewers to run them, so CI proves they still work. The cost is a few seconds.
 - **Hook redesigned after the first gate (Review log, G1–G3):**
-  - **"Changed code" now means "changed during this turn".** A `UserPromptSubmit` hook (`stop-gate.sh turn-start`) stores a fingerprint (HEAD, the uncommitted diff and untracked files) in `.git/chai-stop-gate/<session>.start`. Stop compares against it, so a turn that commits broken code is caught. Leftover changes from earlier turns don't tax Q&A turns. Without a fingerprint it falls back to "anything uncommitted".
+  - **"Changed code" now means "changed during this turn".** A `UserPromptSubmit` hook (`stop-gate.sh turn-start`) stores a fingerprint (HEAD's tree under the code paths, the uncommitted diff and untracked files; see G9 below) in `.git/chai-stop-gate/<session>.start`. Stop compares against it, so a turn that commits broken code is caught. Leftover changes from earlier turns don't tax Q&A turns. Without a fingerprint it falls back to "anything uncommitted".
   - **Blocking is bounded, not one-shot:** up to 3 blocks per turn. The counter resets on a fresh stop (`stop_hook_active` false). After 3, the hook exits 0 with a `systemMessage` telling the user that `make check` still fails. Proof 3 ("no loop") now means "at most 3 blocks".
   - **Build files count as code too:** `pyproject.toml`, `uv.lock`, `Makefile`, `.python-version` and `docker-compose.yml`.
   - **The fingerprint hashes HEAD's *tree* under those paths, not HEAD's id** (second gate, G9), so a docs-only commit doesn't count as a code change. Git runs with `GIT_OPTIONAL_LOCKS=0`, so the hook never takes `index.lock` from the agent.
@@ -74,6 +74,7 @@
 - **G:** a new untracked failing test gives exit 2.
 - **H** (after G9): the tree is red from a committed change, and the next turn commits docs only: exit 0 in 0 s, no check. A–E re-run after G9 with the same results.
 - **I:** a turn that changes `.python-version` runs the check (6 s; green, so exit 0).
+- **On the final script** (after G9 and G14): the coordinator ran A, C, D, E, H and I, and the third gate's verifier independently ran A–E and H. B, F and G weren't re-run after G9; the fingerprint change doesn't affect them (B and F don't commit; G is untracked).
 
 First version (superseded by the results above):
 
@@ -136,5 +137,5 @@ First version (superseded by the results above):
 
 | # | Severity | Finding | Disposition |
 |---|---|---|---|
-| G15 | Nit | The Departures wording says the fingerprint uses "HEAD" instead of HEAD's tree | Accepted; corrected in the next commit (001 phase 7) |
-| G16 | Nit | Proof results don't state that A–I ran on the final script | Accepted; the note is added in the next commit. The third gate re-ran A–E and H on it |
+| G15 | Nit | The Departures wording says the fingerprint uses "HEAD" instead of HEAD's tree | Accepted; **corrected** in the 001 phase 7 commit |
+| G16 | Nit | Proof results don't state that A–I ran on the final script | Accepted; **note added** in the 001 phase 7 commit |

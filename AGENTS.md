@@ -16,7 +16,7 @@ before the next stage reads it, and the agent then commits it.
 
 **Bug fixes:** write the failing test first, confirm it fails for the expected reason, and commit it. Then fix the **code**, never the test.
 **Parallel agents:** only on disjoint files. Tasks that share files run one after another.
-**Active:** `001-sdk-v1` (phase 7: README "AI workflow", fresh-clone pass). The log of AI sessions is `docs/AI_WORKFLOW.md`.
+**Active:** none. Changes 001–003 are done; the next candidates are in README "What I'd build next". The log of AI sessions is `docs/AI_WORKFLOW.md`.
 
 ## Commands (uv only; never bare `pip`/`python`; never hand-edit `uv.lock`)
 

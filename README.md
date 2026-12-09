@@ -114,10 +114,11 @@ findings, what cuts across all three operations, and what hasn't been verified.
 ### Review findings
 
 The first fresh-context review of v1 (the reviewer subagent, using [`REVIEW.md`](REVIEW.md))
-found five important bugs and six smaller issues, each reproduced against ClickHouse 25.8. All of
-them were fixed in change [`003-v1-review-fixes`](docs/plans/003-v1-review-fixes.md), each fix
-starting from a committed failing test, or documented where a fix would mean parsing SQL (the
-`SETTINGS` limitation under Query). The findings and their dispositions are in the
+found five important bugs and six smaller issues, each reproduced. All of them were closed in
+change [`003-v1-review-fixes`](docs/plans/003-v1-review-fixes.md):
+- the eight code fixes each started from a test seen to fail before the change;
+- R6 is documented as a limitation, because a fix would mean parsing SQL (`SETTINGS`, under Query);
+- N2 and N4 were documentation corrections. The findings and their dispositions are in the
 [review log](docs/plans/001-sdk-v1.md#review-log).
 
 ### Cross-cutting omissions
@@ -176,4 +177,65 @@ In priority order: the gaps a real AI-backend user would hit first.
 8. **Async client and a server-version matrix** (current LTS releases plus ClickHouse Cloud) in CI.
 
 ## AI workflow
-_TODO: see `docs/AI_WORKFLOW.md`_
+
+Built with Claude Code: Claude Opus 5.5 coordinated, and Claude Sonnet 5.5 subagents did most of
+the v1 implementation. Every session, including what I accepted, changed and rejected, is logged in
+[`docs/AI_WORKFLOW.md`](docs/AI_WORKFLOW.md).
+
+**How the work was organised**
+- **Plan before code.** The brief became a written design: type lattice, query output contract,
+  search design and test matrix. Open questions were settled as binding decisions *before* any
+  delegation, so agents working in parallel couldn't each invent their own answer.
+- **Delegation by file ownership.** Five subagents worked in three dependency waves, and no two
+  agents ever edited the same file region. The coordinator ran the full suite between waves and
+  reviewed every recorded deviation.
+- **Gated changes after v1.** Changes after v1 follow these steps. 003 collapsed them into one
+  end-of-change review (see Limits); 002 and the final README pass went through `/gate`:
+  1. an [intent](docs/intents/);
+  2. a diff to the living [specs](docs/specs/);
+  3. a [plan](docs/plans/) with a Proof section;
+  4. the build;
+  5. `/gate`: a fresh-context `verifier` and `reviewer` (against [`REVIEW.md`](REVIEW.md)) in
+     parallel, then my accept, then the commit.
+- **Enforced, not just asked.** In a Claude Code session started at the repo root, a Stop hook
+  blocks a code-changing turn from ending while `make check` fails, up to three times, then
+  warns. CI runs the same targets (change [002](docs/plans/002-workflow-controls.md)).
+  [`AGENTS.md`](AGENTS.md) holds the commands, the invariants and a list of "things Claude gets
+  wrong", seeded from real mistakes.
+
+**What I changed or rejected**
+- **The scaffold's packaging.** It started on hatchling and pip. At my request it was switched
+  to uv (`uv_build`, a lockfile, and a 3.10 pin).
+- **The block-size bound.** The integration agent found that `result_overflow_mode='break'`
+  doesn't bound the transfer and proposed documenting it. The coordinator benchmarked block sizes
+  and added the `max_block_size` cap instead (Query, above).
+- **A pushback from the agent that I accepted.** I suggested a `docs/evals/` folder; the agent
+  argued that the playbook's evals test the agent setup, not the SDK, so an empty folder would
+  read worse than none.
+- **Review findings are triaged in writing.** I triaged the v1 review myself: fix, document or
+  dismiss, with a reason. Findings raised during a change are dispositioned by the coordinator,
+  and I accept or send back the change with that log in front of me. Every disposition is in the
+  plan's review log.
+
+**What the AI got wrong, and what caught it**
+- **The fake transport encoded beliefs, not facts.** 9 bugs passed 650 unit tests and failed
+  only against real ClickHouse. Since then, anything that depends on driver behaviour gets an
+  integration test.
+- **The first fresh-context review of v1 found 5 Important bugs and 6 smaller issues.** Two of
+  them made README claims false. R1, an Important bug, was fixed from a failing test in
+  [003](docs/plans/003-v1-review-fixes.md); N2, a nit, was fixed by correcting the README.
+- **Fixes need review too.** The 003 fix for pass-through types introduced a regression that the
+  reviewer caught twice. The agent reverted its own design rather than patch a type-name list.
+  The workflow tooling in 002 needed three gate runs before the reviewer had no Important
+  findings.
+- **Measured, not recalled.** Action versions and inputs were read from source, and server and
+  driver behaviour was probed on 25.8. The probing turned up three new findings:
+  - a query vector whose squared norm overflows makes search ranking arbitrary (fixed);
+  - a stored embedding with the same problem always scores 0 (documented);
+  - the driver stores a `None` in a `Dynamic` column as the string `'NULL'` (guarded in ingest).
+
+**Limits of the process**
+- v1's intent, spec and plan were reconstructed after the build, and are labelled as such.
+- For 003 I let the agent collapse the gates into one end-of-change review.
+- CI hasn't run on GitHub yet, because there is no remote.
+- There are no evals of the LLM-facing output yet (see "What I'd build next").

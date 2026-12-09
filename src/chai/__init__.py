@@ -1,5 +1,7 @@
 """chai: a lightweight ClickHouse SDK for AI data applications."""
 
+from __future__ import annotations
+
 import logging
 
 from chai.client import Client

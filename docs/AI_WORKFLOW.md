@@ -2,6 +2,8 @@
 
 This log is the raw material for the README's "AI workflow" section. Add one entry per session.
 
+> References to `docs/PLAN.md` (e.g. "PLAN §6b", "Phase 6 notes") point to the pre-SDLC plan. It was split into `docs/intents/`, `docs/specs/` and `docs/plans/` in Session 3 and is recoverable with `git show 382eeea:docs/PLAN.md`.
+
 ## Session 1: planning and scaffold (2026-12-09)
 
 - **Tool:** Claude Code (Claude Opus 5.5).
@@ -16,7 +18,7 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
   - `AGENTS.md` is the tool-agnostic source of truth: commands, invariants, and definition of done.
   - `CLAUDE.md` just imports it (`@AGENTS.md`).
   - Rationale stays in the README and PLAN. Agent instructions stay operational, to avoid drift.
-- **Accepted:** _TODO_
+- **Accepted** (recorded after the fact, in Session 4): the plan and the scaffold, after the switch to uv described under Session 2.
 
 ## Session 2: implementation by a coordinator and subagents (2026-12-09)
 
@@ -144,3 +146,12 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
   - The `/gate` tree pin covered the index, while the checks ran on the working tree.
   
   Both were fixed and re-proved (scenario H). Three gate runs on a ~250-line tooling change shows the value of a fresh-context reviewer: each pass found what the author's own tests were built not to see.
+
+## Session 4, continued: plan 001 phase 7 (2026-12-09)
+
+- **README "AI workflow"** was written from this log. Every claim was checked against the log before the gate, and one unsupported claim (who raised pydantic) was removed.
+- **Fresh-clone pass:**
+  - The README Quickstart was followed verbatim in a new clone, including `docker compose up` from the clone and `uv add` from a separate project.
+  - Everything passed. One side effect: the compose file fixes `container_name`, so two checkouts can't both run ClickHouse at once.
+- **Consistency fixes from the Session 4 evaluation:** the 3.13 classifier, `__future__` in the `__init__.py` files, and the stale PLAN references here.
+- **Left to the human:** a `LICENSE` file (it needs a copyright line).
