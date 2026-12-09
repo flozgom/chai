@@ -70,3 +70,15 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
   - Moved from per-change folders (`intent/001/{intent,spec,plan}.md`) to per-type folders under `docs/`: `docs/intents/`, `docs/specs/`, `docs/plans/`. The repo root keeps only README/AGENTS/CLAUDE/REVIEW.
   - **Deliberate departure from the playbook:** specs are *living* (`architecture`, `ingest`, `query`, `search`) instead of one per change. Intents and plans are history; a spec should describe current behaviour. The spec gate therefore reviews a diff, and code docstrings can cite a stable spec path.
   - The human suggested `docs/evals/`. The coordinator pushed back: the playbook's evals test the *agent setup*, not the SDK, so an empty folder would read worse than none. They're left out for now.
+
+## Session 3, continued: README limitations and roadmap (2026-12-09)
+
+- **Prompt:** add the README's "Known limitations and deliberate omissions" and "What I'd build next".
+- **Generated:**
+  - **Open issues:** the reviewer's findings are disclosed in the README until 003 fixes them. Two README claims are currently false (R1 strict String validation; N2 filter names), and a graded README shouldn't hide that.
+  - **Cross-cutting omissions:** single node, no async, no retry policy, pure-Python data path, no observability, no pydantic.
+  - **"Not verified":** TLS/Cloud, non-UTC timezone, large inserts, concurrent writers, other server versions.
+  - **Roadmap:** nine items, in priority order.
+- **Verified before writing:**
+  - Every ClickHouse or driver feature named in the roadmap was checked: `insert_deduplication_token`, `async_insert`, and the vector similarity index (still behind `allow_experimental_vector_similarity_index`) on server 25.8.33.6; `asyncclient` in clickhouse-connect 1.14.
+  - The "no retries, fixed timeouts" claims were checked against `config.py` and `transport.py`.

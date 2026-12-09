@@ -104,6 +104,38 @@ with Client.from_env() as ch:
 
 ## Known limitations and deliberate omissions
 
+Each operation above ends with its own "Deliberately omitted" list. This section covers open
+bugs, what cuts across all three operations, and what hasn't been verified.
+
+### Open issues
+
+These came from the first fresh-context review of v1 (the reviewer subagent, using
+[`REVIEW.md`](REVIEW.md)). Each one was reproduced against ClickHouse 25.8 and is scheduled for
+change `003-v1-review-fixes`, which starts each fix with a failing test. Details and dispositions
+are in the [review log](docs/plans/001-sdk-v1.md#review-log).
+
+- **Existing `String` columns accept any value.** Dicts, bools and floats are written as text with no `InferenceDecision`. Until this is fixed, the "validation is strict" claim under Ingest doesn't hold for `String`/`Array(String)` columns.
+- **Missing values in pass-through types aren't caught.** In unvalidated column types (`Int128`, `Enum8`, `Tuple`, `IPv4`, …), a missing value is either rejected by the driver as an `IngestError` rather than reported as a `RowError`, or, for `IPv4`, silently stored as `0.0.0.0`.
+- **numpy-style scalars are inferred but then rejected.** Validation and `search` reject values like those from `list(ndarray)`; only `ndarray.tolist()` works today.
+- **The Float32 embedding narrowing is lossy but reported as INFO.** Values beyond the Float32 range are rejected by the SDK's own type choice, and ints above 2**24 lose precision.
+- **A lone surrogate character in a string fails the insert after the table has been created**, instead of becoming a `RowError`.
+- **A `SETTINGS` clause in caller SQL can raise `max_result_rows`/`max_block_size`.** `readonly=2` still blocks writes, and the client-side slice still bounds what you get back, but not what crosses the wire. This will be documented rather than fixed: rejecting it would mean parsing SQL. The real fix is server-side (see "What I'd build next").
+- Smaller items:
+  - `CLICKHOUSE_SECURE` silently treats unrecognised values as plaintext.
+  - Unknown `filters` names are reported one at a time, not listed together as stated under Search.
+  - A query vector that underflows to zero in Float32 returns no hits instead of a `SearchError`.
+
+### Cross-cutting omissions
+
+- **Single node only.** DDL creates a plain `MergeTree` table, with no `ON CLUSTER`, `Replicated*` or `Distributed` tables. Fine for one server or ClickHouse Cloud's managed replication; untested on a self-managed cluster.
+- **No async client.** The driver ships one, but each operation would need an async twin and its own tests. An agent framework running many tool calls concurrently would want this.
+- **No retry policy of our own.**
+  - Connection and query timeouts are fixed at 10 s and 60 s in `ClientConfig`, and aren't read from the environment.
+  - Retrying is left to the caller on purpose: retrying an ingest isn't idempotent (see Ingest, "Chunked, not atomic").
+- **Pure-Python data path.**
+  - Inference, validation and coercion go value by value in Python, and the batch is held in memory.
+  - That's fine for agent-sized batches (thousands of rows). It isn't a bulk loader: use the driver's Arrow/pandas inserts for millions of rows.
+- **No observability hooks.** There's a `chai.*` logger, but no metrics, tracing or `query_id` propagation.
 - **No pydantic: the result types are frozen dataclasses.**
   - **What pydantic is for:** checking untrusted input against a schema known ahead of time. `IngestReport`, `QueryResult` and `SearchResult` are outputs the SDK builds from data it has already checked, so validating them again adds nothing.
   - **It doesn't fit record validation in `ingest` either:**
@@ -117,10 +149,38 @@ with Client.from_env() as ch:
     - Accept any object with a `model_dump()` method as a record.
     - Publish JSON Schemas of the result types for LLM tool-calling.
 
-_TODO: remaining limitations_
+### Not verified
+
+The test suite covers Python 3.10–3.13 and a single server version (ClickHouse 25.8, in Docker,
+UTC). These haven't been exercised:
+- TLS (`CLICKHOUSE_SECURE=true`) and ClickHouse Cloud;
+- a server timezone other than UTC;
+- very large inserts (memory use);
+- concurrent writers to the same table;
+- other server versions.
 
 ## What I'd build next
-_TODO_
+
+In priority order. The first item is already scheduled; the rest are the gaps a real
+AI-backend user would hit first.
+
+1. **Close the open issues** (change `003-v1-review-fixes`). Each starts with a committed failing test, and those tests become the first agent evals (`make evals`). Correctness comes before features.
+2. **Approximate vector search.**
+   - Opt-in support for ClickHouse's vector similarity (HNSW) index: a helper to create it, plus `search(..., approximate=True)`.
+   - ClickHouse 25.8 exposes it behind `allow_experimental_vector_similarity_index`, which is why v1 stays exact by default.
+   - Exact search would remain the reference for testing recall.
+3. **Server-enforced limits for agent users.** A ClickHouse settings profile with constraints (fixed `readonly`, capped `max_result_rows` and `max_block_size`) for the user an LLM queries as. That closes the `SETTINGS` bypass at the server, where it belongs, without parsing SQL.
+4. **Agent integration.** Expose `query` and `search` as tool definitions (JSON Schema plus `to_llm_context()` output) or as an MCP server. Accept pydantic models as records via `model_dump()`, as described under the pydantic item above.
+5. **A pipeline path next to the LLM path.**
+   - `iter_query()` would stream pages or Arrow batches without the LLM limits.
+   - A columnar ingest path would take Arrow, pandas or numpy without per-value Python.
+   - The bounded `query()` contract stays as it is.
+6. **Idempotent ingest.**
+   - Pass a per-chunk `insert_deduplication_token` (available on 25.8) so a retried batch doesn't duplicate rows that already landed.
+   - Optional `ReplacingMergeTree` creation for upserts.
+7. **Opt-in schema evolution.** `ingest(..., evolve="add_columns")` would `ALTER TABLE ADD COLUMN` for new keys, with every addition reported as an `InferenceDecision`.
+8. **Evals of the LLM-facing output.** Check whether a model answers correctly from `to_llm_context()`, especially on truncated results, and tune the defaults (`max_rows`, `max_cell_chars`, the vector elision threshold) from measured results rather than judgment.
+9. **Async client and a server-version matrix** (current LTS releases plus ClickHouse Cloud) in CI.
 
 ## AI workflow
 _TODO: see `docs/AI_WORKFLOW.md`_
