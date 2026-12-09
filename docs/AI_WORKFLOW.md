@@ -117,3 +117,30 @@ This log is the raw material for the README's "AI workflow" section. Add one ent
   - Geo aliases and aggregate-function columns were rejected in the same way.
   - The coordinator reverted its own departure (pass-through columns absent from every record are left to the server again, as at HEAD) instead of growing a list of type names.
   - Taking a decision out of a brittle classifier beat extending the classifier. Two fresh-context reviews were needed to get there.
+
+## Session 4, continued: change 002, workflow controls (2026-12-09)
+
+- **Prompt:** "accept both plans 001 and 002 and apply them". By then the code owner had committed 003 themselves as `13584ee`, in one commit rather than the proposed three.
+- **Acceptance was recorded and committed first** (`5846612`), as AGENTS.md requires: the code owner accepts, then the agent commits.
+- **Built:**
+  - `.claude/hooks/stop-gate.sh` and `.claude/settings.json`, written with the `update-config` skill.
+  - `.claude/skills/gate/SKILL.md`.
+  - `.github/workflows/ci.yml`.
+  - The Enforcement text in the architecture spec, AGENTS.md and the README.
+- **Verified before relying on it:**
+  - The pinned GitHub Actions are the latest tags from `git ls-remote`, and their `action.yml` inputs were read, not recalled.
+  - actionlint ran from its official image and was sanity-checked against a broken file.
+  - The hook was proven in a throwaway worktree: it blocks red checks, passes green ones, and doesn't loop.
+- **The hook caught the agent twice during its own proof:** two "harmless" edits the agent meant as green inputs weren't lint-clean. That's the control working as designed, on its author.
+- **The first `/gate` sent the change back.** The reviewer found 4 Important flaws in the coordinator's own hook and skill:
+  - Committing broken code slipped past.
+  - Blocking was one-shot, so the AGENTS.md claim was false.
+  - Leftover changes taxed Q&A turns.
+  - There was no default-deny on the accept question.
+  
+  The coordinator redesigned instead of presenting known flaws for acceptance: a turn-start fingerprint (via `UserPromptSubmit`), bounded blocking, and a hardened `/gate`. Every scenario was re-proved, and a fresh gate was run.
+- **The second gate sent it back again,** with two subtler Important findings:
+  - A docs-only commit counted as a code change, because the fingerprint used HEAD's id.
+  - The `/gate` tree pin covered the index, while the checks ran on the working tree.
+  
+  Both were fixed and re-proved (scenario H). Three gate runs on a ~250-line tooling change shows the value of a fresh-context reviewer: each pass found what the author's own tests were built not to see.

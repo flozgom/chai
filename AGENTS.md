@@ -12,11 +12,11 @@ before the next stage reads it, and the agent then commits it.
 1. **`docs/intents/NNN-slug.md`:** problem, outcome, affected users/systems, constraints, open questions.
 2. **`docs/specs/*.md`** (living: `architecture`, `ingest`, `query`, `search`): edited in place, so the spec gate reviews the diff. It covers design plus flagged concerns; the human reviews it but doesn't write it.
 3. **`docs/plans/NNN-slug.md`:** files, order, risks and **Proof** (which tests prove it). Someone who never saw the conversation should be able to implement from it. **If you depart from the plan, update it in the same commit.**
-4. **Build**, then run the `verifier` subagent (fresh context, report-only), then the `reviewer` subagent against `REVIEW.md`. The human approves, then the agent commits. The agent that wrote the code never approves it.
+4. **Build**, then **`/gate`**: it runs the `verifier` (fresh context, report-only) and the `reviewer` (against `REVIEW.md`) in parallel on the staged change, prints one summary and asks the human. The agent commits only on "accept". The agent that wrote the code never approves it.
 
 **Bug fixes:** write the failing test first, confirm it fails for the expected reason, and commit it. Then fix the **code**, never the test.
 **Parallel agents:** only on disjoint files. Tasks that share files run one after another.
-**Active:** `001-sdk-v1` (phase 7 open). The log of AI sessions is `docs/AI_WORKFLOW.md`.
+**Active:** `001-sdk-v1` (phase 7: README "AI workflow", fresh-clone pass). The log of AI sessions is `docs/AI_WORKFLOW.md`.
 
 ## Commands (uv only; never bare `pip`/`python`; never hand-edit `uv.lock`)
 
@@ -33,6 +33,8 @@ before the next stage reads it, and the agent then commits it.
 | `make quickstart` / `make example` (if public API or examples touched) | the report, the table and the hits, with no traceback |
 
 If a test fails, fix the code, not the test. Never skip, xfail or delete a failing test.
+
+**Enforced, not just asked:** a Stop hook (`.claude/hooks/stop-gate.sh`) runs `make check` when the turn changed code (`src/`, `tests/`, `examples/`, build files; edits, new files or commits) and blocks the turn from ending while it fails, up to 3 times, feeding the failure back. A turn that deliberately ends red (a bug fix's failing test) gets blocked, so finish the fix in the same turn. The hook loads from `.claude/settings.json`, so it only applies to sessions started at the repo root. It compares the working tree, so two sessions editing the same checkout can trip each other's hook: use a worktree each. CI runs the same targets on every push.
 
 ## Invariants
 

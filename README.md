@@ -33,6 +33,8 @@ uv run python examples/end_to_end.py   # longer tour: warnings, truncation, filt
 `make` provides short aliases for the same commands: `make check` (lint, types, tests),
 `make test-matrix` (unit tests on Python 3.10–3.13), `make quickstart`, `make example`, and `make build`.
 
+CI (`.github/workflows/ci.yml`) runs these same `make` targets on every push, plus the integration tests and both examples against ClickHouse 25.8.
+
 To use the SDK from another project: `uv add /path/to/this/repo` (or `pip install /path/to/this/repo`).
 
 Connection settings come from `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`,

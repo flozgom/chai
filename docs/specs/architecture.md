@@ -1,7 +1,7 @@
 # Spec: architecture
 
 > **Living spec**: describes how the SDK behaves *now*. Each change edits it in place, and the spec gate reviews that diff. History lives in `docs/intents/`, `docs/plans/` and git.
-> Last changed by: [`001-sdk-v1`](../plans/001-sdk-v1.md). Its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
+> Last changed by: [`002-workflow-controls`](../plans/002-workflow-controls.md) (Enforcement). Before that, [`001-sdk-v1`](../plans/001-sdk-v1.md): its v1 content was reconstructed after the fact from `docs/PLAN.md` (baseline commit `382eeea`). Statements were consolidated and corrected to match the code as built; the original wording is recoverable with `git show 382eeea:docs/PLAN.md`.
 > Covers: ground rules, architecture, cross-cutting flagged concerns.
 
 ## Ground rules
@@ -23,9 +23,9 @@
 - **Tests:** `tests/unit` (FakeTransport, no Docker) and `tests/integration` (marked `integration`) are packages, because both contain `test_ingest.py`, `test_query.py` and `test_search.py`.
 - **Out of scope for v1:** an async client.
 - **Enforcement (since 002):** checks are triggered, not remembered.
-  - A Claude Code **Stop hook** runs `make check` before a code-changing turn can end.
+  - A Claude Code **Stop hook** runs `make check` before a turn that changed the code can end, compared with a fingerprint taken when the turn started. It blocks up to 3 times per turn, then lets the turn end and tells the user.
   - **`/gate`** runs the verifier and reviewer before the code owner's accept.
-  - **CI** runs the same `make` targets, plus integration tests against ClickHouse 25.8, on every push.
+  - **CI** (`.github/workflows/ci.yml`) runs the same `make` targets, plus integration tests and both examples against ClickHouse 25.8, on every push and pull request. It's the backstop for whatever the hook can't see: human commits, other tools, and sessions where the hook didn't load.
 - **Result types are frozen dataclasses, not pydantic.** The rationale is in README, "Known limitations and deliberate omissions".
 
 ## Architecture

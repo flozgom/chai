@@ -1,0 +1,77 @@
+# CI for chai (docs/plans/002-workflow-controls.md). Runs the same `make` targets as a local
+# `make check` / `make test-matrix`, so local checks and CI can't drift apart. Needs no secrets.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, types, unit tests (Python 3.10)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: make lint
+      - run: make typecheck
+      - run: make test-unit
+
+  matrix:
+    name: Unit tests, Python 3.10-3.13
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: make test-matrix
+
+  integration:
+    name: Integration tests and examples (ClickHouse 25.8)
+    runs-on: ubuntu-24.04
+    # Same image tag, credentials and healthcheck as docker-compose.yml.
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        ports:
+          - 8123:8123
+        env:
+          CLICKHOUSE_DB: chai
+          CLICKHOUSE_USER: chai
+          CLICKHOUSE_PASSWORD: chai
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client --user chai --password chai --query 'SELECT 1'"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      # A missing server fails the job instead of skipping the integration tests.
+      CHAI_REQUIRE_CLICKHOUSE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: make test-integration
+      - run: make quickstart
+      - run: make example
